@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {ConvexGeometry} from 'three/addons/geometries/ConvexGeometry.js';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {loadApplianceAppliance as loadFreezer} from './appliance.mjs';
 import {createCryobox,createCryovial,createTubeRack,createPaxgeneTube} from './labware-assets.mjs';
@@ -11,7 +12,7 @@ const floor=new T.Mesh(new T.PlaneGeometry(12,12),new T.MeshStandardMaterial({co
 const detail=new T.Group();scene.add(detail);let seatMetrics={},rackMap=[],rackHighlight=null,data,freezer,model,stock,view='overview',activeBox=null,selection=null,targets=[],navFrame=0;
 const motion=matchMedia('(prefers-reduced-motion: reduce)'),rows='ABCDEFGHI',ray=new T.Raycaster(),pointer=new T.Vector2();
 let renderFrame=0,renderCount=0,renderRequests=0;
-function drawNow(){renderFrame=0;if(document.hidden)return;renderer.render(scene,camera);renderCount++}
+function drawNow(){renderFrame=0;if(document.hidden)return;sortTransparentInstances();renderer.render(scene,camera);renderCount++}
 function render(){renderRequests++;if(!renderFrame&&!document.hidden)renderFrame=requestAnimationFrame(drawNow)}
 document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAnimationFrame(renderFrame);renderFrame=0}else render()});
 window.addEventListener('pagehide',()=>{cancelAnimationFrame(renderFrame);cancelAnimationFrame(navFrame);controls.dispose();renderer.dispose();renderer.forceContextLoss()});
@@ -34,12 +35,24 @@ function displayName(s){return String(s??'').replace(/_+/g,' ').replace(/\s+/g,'
 function short(b){return (b.phase==='Validation'?'V':'D')+'-'+(b.kind.startsWith('Normal')?'N':'A')+b.name.split('_').at(-1)}
 const rowFor=b=>b.phase==='Discovery'?(b.kind.startsWith('Normal')?0:2):(b.kind.startsWith('Normal')?1:3);
 const colFor=b=>Number(b.name.split('_').at(-1))-1;
+const sortV=new T.Vector3(),sortDir=new T.Vector3(),sortPos=new T.Vector3();
+function sortTransparentInstances(){scene.updateMatrixWorld(true);camera.updateMatrixWorld(true);camera.getWorldDirection(sortDir);camera.getWorldPosition(sortPos);scene.traverse(o=>{const list=o.userData.sortedInstances;if(!list)return;for(let p=o;p;p=p.parent)if(!p.visible)return;for(const entry of list){sortV.setFromMatrixPosition(entry.matrix).applyMatrix4(o.matrixWorld).sub(sortPos);entry.depth=sortV.dot(sortDir)}list.sort((a,b)=>b.depth-a.depth);for(let i=0;i<list.length;i++){o.setMatrixAt(i,list[i].matrix);o.userData.lookup[i]=list[i].id}o.instanceMatrix.needsUpdate=true})}
+function compactRib(w,h,d,r){const half=[w/2,h/2,d/2],points=[];for(let i=0;i<3;i++)for(let a of [-1,1])for(let b of [-1,1])for(let c of [-1,1]){const signs=[a,b,c];const v=half.map((x,j)=>(x-(i===j?0:r))*signs[j]);points.push(new T.Vector3(...v))}return new ConvexGeometry(points)}
+function optimizeRepeatedCapRibs(root){root.traverse(o=>{if(!o.isInstancedMesh||o.count!==32||!o.material?.color)return;const g=o.geometry;if(g.type!=='RoundedBoxGeometry')return;g.computeBoundingBox();const size=g.boundingBox.getSize(new T.Vector3());if(size.y<.004||size.y>.007||size.x>.001)return;const next=compactRib(size.x,size.y,size.z,.000055);o.geometry=next;g.dispose()})}
+function pickMeshes(root,placements,parent,kind){const b=bounds(root),size=b.getSize(new T.Vector3()),center=b.getCenter(new T.Vector3()),g=new T.BoxGeometry(size.x,size.y,size.z).translate(center.x,center.y,center.z),m=new T.MeshBasicMaterial();return placements.map(p=>{const o=new T.Mesh(g,m);o.name='Selection bounds';o.matrixAutoUpdate=false;o.matrix.copy(p.matrix);o.visible=false;o.userData.kind=kind;o.userData.pick=p.id;parent.add(o);return o})}
 function repeatExact(root,placements,parent,kind){root.updateMatrixWorld(true);let meshes=[];root.traverse(o=>{if(o.isMesh&&o.visible)meshes.push(o)});let hits=[];
  for(let m of meshes){for(let p=m;p;p=p.parent)if(!p.visible){m=null;break}if(!m)continue;
   let parts=[];if(m.isInstancedMesh){for(let i=0;i<m.count;i++){let mx=new T.Matrix4();m.getMatrixAt(i,mx);parts.push(m.matrixWorld.clone().multiply(mx))}}else parts=[m.matrixWorld.clone()];
   const trans=(Array.isArray(m.material)?m.material:[m.material]).some(a=>a.transparent||a.transmission>0||a.opacity<1);
-  if(trans&&kind!=='rack'){for(let j=0;j<placements.length;j++)for(let mat of parts){let mesh=new T.Mesh(m.geometry,m.material);mesh.matrixAutoUpdate=false;mesh.matrix.copy(placements[j].matrix.clone().multiply(mat));mesh.name=m.name;mesh.renderOrder=m.renderOrder;mesh.userData.pick=placements[j].id;mesh.userData.kind=kind;parent.add(mesh);hits.push(mesh)}}
-  else{let mesh=new T.InstancedMesh(m.geometry,m.material,placements.length*parts.length),lookup=[];let index=0;for(let j=0;j<placements.length;j++)for(let mat of parts){mesh.setMatrixAt(index++,placements[j].matrix.clone().multiply(mat));lookup.push(placements[j].id)}mesh.name=m.name;mesh.renderOrder=m.renderOrder;mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();mesh.userData.lookup=lookup;mesh.userData.kind=kind;parent.add(mesh);hits.push(mesh)}
+  let mesh=new T.InstancedMesh(m.geometry,m.material,placements.length*parts.length),lookup=[],sort=[];let index=0;
+  for(let j=0;j<placements.length;j++)for(let k=0;k<parts.length;k++){
+   // The seat guide under an occupied vial is hidden by that vial and compartment.
+   // Retain the exact seat geometry in empty shelf slots and in every inspected box.
+   if(kind==='box'&&m.name==='81 curved lower vial-centering seats'&&parts.length===81&&data.boxes[placements[j].id]?.slots[rows[Math.floor(k/9)]+String(k%9+1)])continue;
+   const mx=placements[j].matrix.clone().multiply(parts[k]);mesh.setMatrixAt(index++,mx);lookup.push(placements[j].id);if(trans)sort.push({matrix:mx,id:placements[j].id,depth:0})
+  }mesh.count=index;
+  mesh.name=m.name;mesh.renderOrder=m.renderOrder;mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();mesh.userData.lookup=lookup;mesh.userData.kind=kind;if(trans)mesh.userData.sortedInstances=sort;parent.add(mesh);hits.push(mesh)
+
  }
  return hits
 }
@@ -56,37 +69,37 @@ function makePaxAssembly(kind='pax'){
  const placements=map.filter(h=>h.record).map(h=>({id:h.record.index,matrix:matrix(h.x-center.x,bottomY-tb.min.y,h.z-center.z)}));
  const hits=repeatExact(tube,placements,group,kind);
  if(kind==='rack')rack.traverse(o=>{if(o.isMesh){o.userData.kind='rack';o.userData.pick=0;hits.push(o)}});
- return {group,hits,map,rb}
+ const picks=pickMeshes(tube,placements,group,kind);return {group,hits,map,rb,picks}
 }
 function makeShelf(){stock=new T.Group();stock.name='Proposed 2nd shelf box arrangement';freezer.add(stock);
  const template=createCryobox(T,{lidOpen:false}),b=bounds(template),size=b.getSize(new T.Vector3());if(Math.abs(size.x-.133)>.012)throw Error('Cryobox scale outside verified model');const cx=(b.min.x+b.max.x)/2,cz=(b.min.z+b.max.z)/2;
  const templateBottom=b.min.y;let placements=data.boxes.map((b,i)=>{let x=(colFor(b)-2)*.14,z=.17-rowFor(b)*.14,y=1.17;let p={matrix:matrix(x-cx,y-templateBottom,z-cz),id:i};let text=label(short(b)+' • '+Object.keys(b.slots).length,.095,.023);text.position.set(x,y+.055,z);stock.add(text);return p});
- stock.userData.hits=repeatExact(template,placements,stock,'box');
+ stock.userData.hits=repeatExact(template,placements,stock,'box');stock.userData.pickTargets=pickMeshes(template,placements,stock,'box');
  // Exact visible V28 cap surfaces through closed lids. Full vial bodies are rendered when box opens.
  const vial=createCryovial(T,{capColor:0xf0c32c,filled:true,plasmaAppearance:'clear'}),vb=bounds(vial),vc=vb.getCenter(new T.Vector3()),seat=floorSeat(template),pitch=.124/9;
  const capVial=createCryovial(T,{capColor:0xf0c32c,filled:true,plasmaAppearance:'clear'});let capCount=0;
  capVial.traverse(o=>{if(!o.isMesh)return;const colors=(Array.isArray(o.material)?o.material:[o.material]).map(m=>m.color?.getHexString());o.visible=/cap|knurl|closure/i.test(o.name)||colors.includes('f0c32c');if(o.visible)capCount++});if(!capCount)throw Error('V28 cap geometry missing');
- let caps=[];for(let i=0;i<data.boxes.length;i++){const bb=data.boxes[i],x=(colFor(bb)-2)*.14-cx,z=.17-rowFor(bb)*.14-cz,y=1.17-b.min.y;
+ optimizeRepeatedCapRibs(capVial);let caps=[];for(let i=0;i<data.boxes.length;i++){const bb=data.boxes[i],x=(colFor(bb)-2)*.14-cx,z=.17-rowFor(bb)*.14-cz,y=1.17-b.min.y;
  for(let coord of Object.keys(bb.slots)){let row=rows.indexOf(coord[0]),col=Number(coord.slice(1))-1;caps.push({matrix:matrix(x+(col-4)*pitch-vc.x,y+seat-vb.min.y,z+(row-4)*pitch-vc.z),id:i})}}
  stock.userData.hits.push(...repeatExact(capVial,caps,stock,'box'));seatMetrics={floorY:+seat.toFixed(4),topY:+(seat+vb.max.y-vb.min.y).toFixed(4),diameter:+vb.getSize(new T.Vector3()).x.toFixed(4),shelfOccupied:caps.length,capMeshes:capCount};
- if(seatMetrics.topY>.053||.01075>pitch-.0019||.0135>pitch)throw Error('Vial exceeds physical cryobox dimensions: '+JSON.stringify(seatMetrics));const pax=makePaxAssembly('rack');pax.group.name='PAXgene rack on Shelf 2';pax.group.position.set(.21,1.17-pax.rb.min.y,-.25);stock.add(pax.group);stock.userData.hits.push(...pax.hits);stock.userData.rackOnShelf2=true;stock.userData.rackTubeCount=16;if(stock)stock.visible=false;
+ if(seatMetrics.topY>.053||.01075>pitch-.0019||.0135>pitch)throw Error('Vial exceeds physical cryobox dimensions: '+JSON.stringify(seatMetrics));const pax=makePaxAssembly('rack');pax.group.name='PAXgene rack on Shelf 2';const rackPick=pickMeshes(pax.group,[{matrix:matrix(0,0,0),id:0}],pax.group,'rack');pax.group.position.set(.21,1.17-pax.rb.min.y,-.25);stock.add(pax.group);stock.userData.hits.push(...pax.hits);stock.userData.pickTargets.push(...pax.picks,...rackPick);stock.userData.rackOnShelf2=true;stock.userData.rackTubeCount=16;if(stock)stock.visible=false;
 }
 function chooseBoxList(){let select=document.createElement('select');select.id='boxSelect';select.setAttribute('aria-label','Select box');let empty=document.createElement('option');empty.value='';empty.textContent='Select a cryobox to inspect';select.append(empty);for(let i=0;i<data.boxes.length;i++){const b=data.boxes[i],o=document.createElement('option');o.value=String(i);o.textContent=short(b)+' | '+displayName(b.name)+' ('+Object.keys(b.slots).length+'/81)';select.append(o)}select.onchange=()=>{if(select.value!=='')openBox(Number(select.value))};sidebar.append(select)}
 function syncFreezerNav(){let st=model.doorState();el('doorToggle').textContent=st.opened?'Close freezer':'Open freezer';el('innerDoor').hidden=!st.opened;el('innerDoor').value=String(st.slot);el('slideFreezerRack').hidden=!(st.opened&&st.slot===1);el('slideFreezerRack').textContent=st.pulled?'Return rack':'Slide rack'}
 function ensureStock(){if(!stock)makeShelf()}
 function restoreStockParent(){if(stock&&stock.parent!==freezer)freezer.attach(stock)}
 function showOverview(){restoreStockParent();switchNav('overview');detail.visible=false;freezer.visible=true;if(stock)stock.visible=false;floor.visible=true;model.resetDoors(motion.matches,()=>fit(freezer,[.35,.2,1],false));el('hint').textContent='Freezer';appendText('h2','Inventory');stats([['Boxes',17],['Vials',1139],['PAXgene',16]]);note('Demo IDs. Box and tube positions are illustrative.');syncFreezerNav();fit(freezer,[.34,.19,1],true)}
-function showShelf(){ensureStock();restoreStockParent();switchNav('shelf');detail.visible=false;freezer.visible=true;stock.visible=true;floor.visible=true;targets=stock.userData.hits;el('hint').textContent='Shelf 2';appendText('h2','Shelf 2 • 17 cryoboxes + PAXgene rack');stats([['Normal',10],['Activated',7],['Empty slots',238]]);note('Illustrative box and tube positions.');chooseBoxList();appendText('p','Tap a box or select it from the list.');
+function showShelf(){ensureStock();restoreStockParent();switchNav('shelf');detail.visible=false;freezer.visible=true;stock.visible=true;floor.visible=true;targets=stock.userData.pickTargets;el('hint').textContent='Shelf 2';appendText('h2','Shelf 2 • 17 cryoboxes + PAXgene rack');stats([['Normal',10],['Activated',7],['Empty slots',238]]);note('Illustrative box and tube positions.');chooseBoxList();appendText('p','Tap a box or select it from the list.');
  const final=()=>{syncFreezerNav();fit(stock,[-.09,.25,1],false,1.20)};
  if(!model.doorState().opened)model.toggleDoor(motion.matches,()=>model.selectInner(2,motion.matches,final));else model.selectInner(2,motion.matches,final);render()
 }
-function showLayout(){ensureStock();switchNav('layout');detail.visible=false;scene.attach(stock);stock.visible=true;freezer.visible=false;floor.visible=false;targets=stock.userData.hits;el('hint').textContent='Shelf 2 • Top view';appendText('h2','Shelf 2 • Top view');stats([['Boxes',17],['Vials',1139],['Empty slots',238]]);note('Illustrative arrangement.');chooseBoxList();appendText('p','Tap a box to view its vials.');fit(stock,[.005,1,.005],true,1.10)}
+function showLayout(){ensureStock();switchNav('layout');detail.visible=false;scene.attach(stock);stock.visible=true;freezer.visible=false;floor.visible=false;targets=stock.userData.pickTargets;el('hint').textContent='Shelf 2 • Top view';appendText('h2','Shelf 2 • Top view');stats([['Boxes',17],['Vials',1139],['Empty slots',238]]);note('Illustrative arrangement.');chooseBoxList();appendText('p','Tap a box to view its vials.');fit(stock,[.005,1,.005],true,1.10)}
 function clearDetail(){const g=new Set(),m=new Set(),t=new Set();detail.traverse(o=>{if(!o.isMesh)return;if(o.geometry)g.add(o.geometry);for(const a of [].concat(o.material||[])){m.add(a);for(const v of Object.values(a))if(v?.isTexture)t.add(v)}if(o.isInstancedMesh)o.dispose()});for(const c of [...detail.children])detail.remove(c);for(const x of g)x.dispose();for(const x of m)x.dispose();for(const x of t)x.dispose();detail.visible=true}
 function slotSelect(coord){if(activeBox===null)return;const b=data.boxes[activeBox],v=b.slots[coord];selection=coord;const id=el('selectedID');if(id)id.textContent=v?coord+' · '+v:coord+' · empty';const cp=el('copyID');if(cp){cp.disabled=!v;cp.onclick=()=>{if(v)navigator.clipboard?.writeText(v).catch(()=>{})}}for(let n of document.querySelectorAll('.grid button'))n.classList.toggle('chosen',n.dataset.slot===coord)}
 function openBox(index){if(!Number.isInteger(index)||!data.boxes[index])return;switchNav('box');activeBox=index;freezer.visible=false;if(stock)stock.visible=false;floor.visible=false;clearDetail();
  const b=data.boxes[index],box=createCryobox(T,{lidOpen:true});detail.add(box);if(typeof box.setLidPose==='function')box.setLidPose('removed');const vial=createCryovial(T,{capColor:0xf0c32c,filled:true,plasmaAppearance:'clear'}),bb=bounds(vial),center=bb.getCenter(new T.Vector3()),pitch=.124/9,seat=floorSeat(box);
  let placements=Object.keys(b.slots).map(coord=>{const row=rows.indexOf(coord[0]),col=Number(coord.slice(1))-1;return{matrix:matrix((col-4)*pitch-center.x,seat-bb.min.y,(row-4)*pitch-center.z),id:coord}});
- targets=repeatExact(vial,placements,detail,'vial');el('hint').textContent=displayName(b.name);
+ optimizeRepeatedCapRibs(vial);repeatExact(vial,placements,detail,'vial');targets=pickMeshes(vial,placements,detail,'vial');el('hint').textContent=displayName(b.name);
  appendText('h2',displayName(b.name));stats([['Occupied',placements.length],['Empty',81-placements.length],['Slots',81]]);if(b.alias)note('Box label: '+displayName(b.alias));appendText('p','Tap a slot to view its ID.');
  const grid=document.createElement('div');grid.className='grid';for(const r of rows)for(let c=1;c<=9;c++){const coord=r+c,o=document.createElement('button');o.dataset.slot=coord;o.textContent=coord;o.className=b.slots[coord]?'used':'empty';o.setAttribute('aria-label',coord+(b.slots[coord]?' '+b.slots[coord]:' empty'));o.onclick=()=>slotSelect(coord);grid.append(o)}sidebar.append(grid);let id=appendText('div','Select a slot','idbox');id.id='selectedID';let copy=document.createElement('button');copy.id='copyID';copy.textContent='Copy specimen ID';copy.disabled=true;sidebar.append(copy);fit(detail,[.08,1,.35],true,1.10)
 }
@@ -100,7 +113,7 @@ function selectPax(index){
 }
 function showRack(){
  switchNav('rack');activeBox=null;freezer.visible=false;if(stock)stock.visible=false;floor.visible=false;clearDetail();rackHighlight=null;
- const assembly=makePaxAssembly('pax');detail.add(assembly.group);rackMap=assembly.map;targets=assembly.hits;
+ const assembly=makePaxAssembly('pax');detail.add(assembly.group);rackMap=assembly.map;targets=assembly.picks;
  const unassigned=data.paxgene.map((x,index)=>({...x,index})).filter(x=>x.location!=='-80_TUBERACK');
  rackHighlight=new T.Mesh(new T.RingGeometry(.010,.012,48),new T.MeshBasicMaterial({color:0x17a9c8,side:T.DoubleSide,depthTest:false,transparent:true,opacity:.9}));rackHighlight.rotation.x=-Math.PI/2;rackHighlight.visible=false;rackHighlight.renderOrder=500;detail.add(rackHighlight);
  el('hint').textContent='PAXgene rack';
@@ -124,7 +137,7 @@ el('slideFreezerRack').onclick=()=>{model.slideRack(motion.matches,()=>fit(freez
 el('overviewInfo').onclick=()=>{if(view!=='overview')return;sidebar.hidden=!sidebar.hidden;el('overviewInfo').setAttribute('aria-expanded',String(!sidebar.hidden))};
 el('overview').onclick=showOverview;el('shelf').onclick=showShelf;el('back').onclick=showShelf;el('rack').onclick=showRack;el('layout').onclick=showLayout;el('closer').onclick=()=>zoom(.84);el('farther').onclick=()=>zoom(1/.84);
 function zoom(f){const off=camera.position.clone().sub(controls.target);pose(controls.target.clone(),off.normalize().toArray(),Math.max(.025,Math.min(12,off.length()*f)),true)}
-let start=null;renderer.domElement.addEventListener('pointerdown',e=>start=[e.clientX,e.clientY]);renderer.domElement.addEventListener('pointerup',e=>{if(!start||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);ray.setFromCamera(pointer,camera);const hit=ray.intersectObjects(targets,false)[0];if(!hit)return;let id=hit.object.userData.lookup?hit.object.userData.lookup[hit.instanceId]:hit.object.userData.pick;if(hit.object.userData.kind==='box')openBox(id);else if(hit.object.userData.kind==='vial')slotSelect(id);else if(hit.object.userData.kind==='pax')selectPax(id);else if(hit.object.userData.kind==='rack')showRack()});
+let start=null;renderer.domElement.addEventListener('pointerdown',e=>start=[e.clientX,e.clientY]);renderer.domElement.addEventListener('pointerup',e=>{if(!start||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);ray.setFromCamera(pointer,camera);scene.updateMatrixWorld(true);const hit=ray.intersectObjects(targets,false)[0];if(!hit)return;let id=hit.object.userData.lookup?hit.object.userData.lookup[hit.instanceId]:hit.object.userData.pick;if(hit.object.userData.kind==='box')openBox(id);else if(hit.object.userData.kind==='vial')slotSelect(id);else if(hit.object.userData.kind==='pax')selectPax(id);else if(hit.object.userData.kind==='rack')showRack()});
 (async()=>{try{let res=await fetch('./data/inventory.json');if(!res.ok)throw Error('inventory unavailable');data=await res.json();if(data.boxes.length!==17||data.boxes.reduce((a,b)=>a+Object.keys(b.slots).length,0)!==1139)throw Error('inventory map mismatch');
  model=await loadFreezer(render);freezer=model.group;scene.add(freezer);resize();showOverview();el('status').hidden=true;
  window.inventoryPreview={renderer,scene,camera,controls,model,freezer,get stock(){return stock},data,get seatMetrics(){return seatMetrics},get performance(){return {renderCount,renderRequests}},get view(){return view},get activeBox(){return activeBox},showShelf,showLayout,openBox,showRack,slotSelect,selectPax,get rackMap(){return rackMap},get selection(){return selection}};
