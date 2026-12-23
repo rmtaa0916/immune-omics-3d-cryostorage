@@ -8,7 +8,7 @@ renderer.outputColorSpace=T.SRGBColorSpace;renderer.toneMapping=T.ACESFilmicTone
 const scene=new T.Scene();scene.background=new T.Color('#aab9c0');const camera=new T.PerspectiveCamera(40,1,.001,60);const controls=new OrbitControls(camera,renderer.domElement);controls.minDistance=.025;controls.maxDistance=12;controls.enableDamping=false;
 const hemi=new T.HemisphereLight('#edf2f2','#53616a',2);scene.add(hemi);const key=new T.DirectionalLight('#fffdf8',2.65);key.position.set(-3.5,5.2,4.1);scene.add(key);const rim=new T.PointLight('#83c6d2',5,9,2);rim.position.set(2.6,2.8,-1.3);scene.add(rim);const fill=new T.PointLight('#258992',3,8,2);fill.position.set(-3.4,.5,1.8);scene.add(fill);
 const floor=new T.Mesh(new T.PlaneGeometry(12,12),new T.MeshStandardMaterial({color:'#ffffff',roughness:.68}));floor.rotation.x=-Math.PI/2;floor.position.y=.02;scene.add(floor);
-const detail=new T.Group();scene.add(detail);let seatMetrics={},data,freezer,model,stock,view='overview',activeBox=null,selection=null,targets=[],navFrame=0;
+const detail=new T.Group();scene.add(detail);let seatMetrics={},rackMap=[],rackHighlight=null,data,freezer,model,stock,view='overview',activeBox=null,selection=null,targets=[],navFrame=0;
 const motion=matchMedia('(prefers-reduced-motion: reduce)'),rows='ABCDEFGHI',ray=new T.Raycaster(),pointer=new T.Vector2();
 function render(){renderer.render(scene,camera)}
 controls.addEventListener('change',render);controls.addEventListener('start',()=>cancelAnimationFrame(navFrame));
@@ -70,14 +70,43 @@ function openBox(index){if(!Number.isInteger(index)||!data.boxes[index])return;s
  appendText('h2',b.name);stats([['Occupied',placements.length],['Empty',81-placements.length],['Slots',81]]);if(b.alias)note('Recorded physical label alias: '+b.alias);appendText('p','Select any slot to reveal its dummy specimen ID. Cap color and physical grid orientation are illustrative.');
  const grid=document.createElement('div');grid.className='grid';for(const r of rows)for(let c=1;c<=9;c++){const coord=r+c,o=document.createElement('button');o.dataset.slot=coord;o.textContent=coord;o.className=b.slots[coord]?'used':'empty';o.setAttribute('aria-label',coord+(b.slots[coord]?' '+b.slots[coord]:' empty'));o.onclick=()=>slotSelect(coord);grid.append(o)}sidebar.append(grid);let id=appendText('div','Select a slot','idbox');id.id='selectedID';let copy=document.createElement('button');copy.id='copyID';copy.textContent='Copy specimen ID';copy.disabled=true;sidebar.append(copy);fit(detail,[.08,1,.35],true,1.10)
 }
-function showRack(){switchNav('rack');activeBox=null;freezer.visible=false;floor.visible=false;clearDetail();
- const rack=createTubeRack(T),tube=createPaxgeneTube(T,{filled:true});detail.add(rack);let b=bounds(rack),q=bounds(tube);tube.position.set(b.max.x+.04-q.min.x,b.min.y-q.min.y,0);detail.add(tube);
- el('hint').textContent='Actual labware models · PAXgene rack slots unassigned';appendText('h2','PAXgene · rack');stats([['Rack entries',16],['Unknown',10],['Verified slots',0]]);note('Rack shelf and individual positions are not recorded. Tubes are not assigned to arbitrary holes.');let list=document.createElement('div');list.className='list';for(const x of data.paxgene){let b=document.createElement('button');b.textContent=x.specimenId+' · '+(x.location?'Rack':'Location unassigned');b.onclick=()=>{el('selectedRack').textContent=x.specimenId+' · tube '+x.tubeId+' · '+(x.location||'No location')};list.append(b)}let val=appendText('div','Select a PAXgene entry','idbox');val.id='selectedRack';sidebar.append(list);fit(detail,[.45,.65,1],true)
+function selectPax(index){
+ const item=data.paxgene[index];if(!item)return;selection=index;
+ const mapped=rackMap.find(h=>h.record?.index===index);
+ el('selectedRack').textContent=item.specimenId+' · tube '+item.tubeId+' · '+(mapped?'Proposed '+mapped.slot:(item.location||'No recorded location'));
+ if(rackHighlight){rackHighlight.visible=!!mapped;if(mapped)rackHighlight.position.set(mapped.x,mapped.topY+.001,mapped.z)}
+ for(const button of sidebar.querySelectorAll('[data-pax]'))button.classList.toggle('active',Number(button.dataset.pax)===index);
+ render()
+}
+function showRack(){
+ switchNav('rack');activeBox=null;freezer.visible=false;stock.visible=false;floor.visible=false;clearDetail();rackHighlight=null;
+ const rack=createTubeRack(T),tube=createPaxgeneTube(T,{filled:true});detail.add(rack);
+ const rb=bounds(rack),tb=bounds(tube),center=tb.getCenter(new T.Vector3());
+ // Exact V28 matched 28-well rack drawing: three rows of six compatible 17 mm openings.
+ const sx=205/209,sz=98/99,small=[];for(const z of [-36,0,36])for(const x of [-90.6,-54.4,-18.1,18.1,54.4,90.6])small.push({x:x*.001*sx,z:z*.001*sz,r:.0085});
+ const assigned=data.paxgene.map((x,index)=>({...x,index})).filter(x=>x.location==='-80_TUBERACK');
+ const unassigned=data.paxgene.map((x,index)=>({...x,index})).filter(x=>x.location!=='-80_TUBERACK');
+ if(assigned.length!==16||unassigned.length!==10||small.length!==18)throw Error('Rack data mismatch');
+ const bottomY=rb.min.y+.0015,topY=bottomY+tb.max.y-tb.min.y;
+ rackMap=small.map((h,i)=>({...h,slot:'ABC'[Math.floor(i/6)]+String(i%6+1),record:assigned[i]??null,topY}));
+ const placements=rackMap.filter(h=>h.record).map(h=>({id:h.record.index,matrix:matrix(h.x-center.x,bottomY-tb.min.y,h.z-center.z)}));
+ targets=repeatExact(tube,placements,detail,'pax');
+ rackHighlight=new T.Mesh(new T.RingGeometry(.010,.012,48),new T.MeshBasicMaterial({color:0x17a9c8,side:T.DoubleSide,depthTest:false,transparent:true,opacity:.9}));rackHighlight.rotation.x=-Math.PI/2;rackHighlight.visible=false;rackHighlight.renderOrder=500;detail.add(rackHighlight);
+ el('hint').textContent='PAXgene · 16 filled tubes in proposed rack positions';
+ appendText('h2','PAXgene tube rack');stats([['Rack tubes',16],['Small holes',18],['Unlocated',10]]);
+ note('Proposed hole assignment only. The tracker confirms rack membership, not the rack shelf or individual holes. The ten unlocated tubes are not placed.');
+ let val=appendText('div','Tap a tube or select its dummy ID','idbox');val.id='selectedRack';
+ let list=document.createElement('div');list.className='list';let g=document.createElement('div');g.className='group';g.textContent='Proposed rack positions';list.append(g);
+ for(const h of rackMap){if(!h.record)continue;let b=document.createElement('button');b.dataset.pax=h.record.index;b.textContent=h.slot+' · '+h.record.specimenId;b.onclick=()=>selectPax(h.record.index);list.append(b)}
+ let e=document.createElement('div');e.className='group';e.textContent='Empty compatible positions: C5, C6';list.append(e);
+ let u=document.createElement('div');u.className='group';u.textContent='Location unassigned';list.append(u);
+ for(const x of unassigned){let b=document.createElement('button');b.dataset.pax=x.index;b.textContent=x.specimenId+' · unassigned';b.onclick=()=>selectPax(x.index);list.append(b)}
+ sidebar.append(list);fit(detail,[.45,.65,1],true,1.11)
 }
 el('overview').onclick=showOverview;el('shelf').onclick=showShelf;el('back').onclick=showShelf;el('rack').onclick=showRack;el('layout').onclick=showLayout;el('closer').onclick=()=>zoom(.84);el('farther').onclick=()=>zoom(1/.84);
 function zoom(f){const off=camera.position.clone().sub(controls.target);pose(controls.target.clone(),off.normalize().toArray(),Math.max(.025,Math.min(12,off.length()*f)),true)}
-let start=null;renderer.domElement.addEventListener('pointerdown',e=>start=[e.clientX,e.clientY]);renderer.domElement.addEventListener('pointerup',e=>{if(!start||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);ray.setFromCamera(pointer,camera);const hit=ray.intersectObjects(targets,false)[0];if(!hit)return;let id=hit.object.userData.lookup?hit.object.userData.lookup[hit.instanceId]:hit.object.userData.pick;if(hit.object.userData.kind==='box')openBox(id);else if(hit.object.userData.kind==='vial')slotSelect(id)});
+let start=null;renderer.domElement.addEventListener('pointerdown',e=>start=[e.clientX,e.clientY]);renderer.domElement.addEventListener('pointerup',e=>{if(!start||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);ray.setFromCamera(pointer,camera);const hit=ray.intersectObjects(targets,false)[0];if(!hit)return;let id=hit.object.userData.lookup?hit.object.userData.lookup[hit.instanceId]:hit.object.userData.pick;if(hit.object.userData.kind==='box')openBox(id);else if(hit.object.userData.kind==='vial')slotSelect(id);else if(hit.object.userData.kind==='pax')selectPax(id)});
 (async()=>{try{let res=await fetch('./data/inventory.json');if(!res.ok)throw Error('inventory unavailable');data=await res.json();if(data.boxes.length!==17||data.boxes.reduce((a,b)=>a+Object.keys(b.slots).length,0)!==1139)throw Error('inventory map mismatch');
  model=await loadFreezer(render);freezer=model.group;scene.add(freezer);makeShelf();resize();showOverview();el('status').hidden=true;
- window.inventoryPreview={renderer,scene,camera,controls,model,freezer,stock,data,seatMetrics,get view(){return view},get activeBox(){return activeBox},showShelf,showLayout,openBox,showRack,slotSelect,get selection(){return selection}};
+ window.inventoryPreview={renderer,scene,camera,controls,model,freezer,stock,data,seatMetrics,get view(){return view},get activeBox(){return activeBox},showShelf,showLayout,openBox,showRack,slotSelect,selectPax,get rackMap(){return rackMap},get selection(){return selection}};
 }catch(e){el('status').textContent='Prototype could not load: '+e.message;console.error(e)}})();
