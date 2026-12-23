@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {prewarmShelf} from './shelf-prewarm.mjs';
 import {ConvexGeometry} from 'three/addons/geometries/ConvexGeometry.js';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {loadApplianceAppliance as loadFreezer} from './appliance.mjs';
@@ -30,7 +31,7 @@ function label(text,w=.1,h=.027){let c=document.createElement('canvas');c.width=
 function appendText(tag,text,klass=''){let x=document.createElement(tag);x.textContent=text;if(klass)x.className=klass;sidebar.append(x);return x}
 function stats(values){let s=document.createElement('div');s.className='stats';for(let [label,val] of values){let x=document.createElement('div'),n=document.createElement('strong');n.textContent=val;x.append(n,document.createTextNode(label));s.append(x)}sidebar.append(s)}
 function note(s){appendText('div',s,'note')}
-function switchNav(v){setShelfMoving(false);navEpoch++;cancelAnimationFrame(navFrame);model?.stopDoors();view=v;const isOverview=v==='overview';document.querySelector('main').classList.toggle('overview-mode',isOverview);sidebar.hidden=isOverview;el('overviewInfo').hidden=!isOverview;el('overviewInfo').setAttribute('aria-expanded','false');if(v==='shelf')requestAnimationFrame(resize);else resize();for(let id of ['overview','shelf','rack'])el(id).classList.toggle('active',id===v||(id==='shelf'&&(v==='box'||v==='layout')));el('back').hidden=!(v==='box'||v==='layout');el('layout').hidden=!(v==='shelf'||v==='layout');sidebar.replaceChildren();targets=[];selection=null;el('freezerNav').hidden=!(v==='overview'||v==='shelf')}
+function switchNav(v){setShelfMoving(false);navEpoch++;cancelAnimationFrame(navFrame);model?.stopDoors();view=v;const isOverview=['overview','shelf','layout'].includes(v);document.querySelector('main').classList.toggle('overview-mode',isOverview);sidebar.hidden=isOverview;el('overviewInfo').hidden=!isOverview;el('overviewInfo').setAttribute('aria-expanded','false');if(v==='shelf')requestAnimationFrame(resize);else resize();for(let id of ['overview','shelf','rack'])el(id).classList.toggle('active',id===v||(id==='shelf'&&(v==='box'||v==='layout')));el('back').hidden=!(v==='box'||v==='layout');el('layout').hidden=!(v==='shelf'||v==='layout');sidebar.replaceChildren();targets=[];selection=null;el('freezerNav').hidden=!(v==='overview'||v==='shelf');el('viewportViews').hidden=el('freezerNav').hidden;el('viewportViews').open=false}
 function displayName(s){return String(s??'').replace(/_+/g,' ').replace(/\s+/g,' ').trim()}
 function short(b){return (b.phase==='Validation'?'V':'D')+'-'+(b.kind.startsWith('Normal')?'N':'A')+b.name.split('_').at(-1)}
 const rowFor=b=>b.phase==='Discovery'?(b.kind.startsWith('Normal')?0:2):(b.kind.startsWith('Normal')?1:3);
@@ -106,8 +107,16 @@ function* makeShelfSteps(){stock=new T.Group();stock.name='Proposed 2nd shelf bo
 }
 function chooseBoxList(){let select=document.createElement('select');select.id='boxSelect';select.setAttribute('aria-label','Select box');let empty=document.createElement('option');empty.value='';empty.textContent='Select a cryobox to inspect';select.append(empty);for(let i=0;i<data.boxes.length;i++){const b=data.boxes[i],o=document.createElement('option');o.value=String(i);o.textContent=short(b)+' | '+displayName(b.name)+' ('+Object.keys(b.slots).length+'/81)';select.append(o)}select.onchange=()=>{if(select.value!=='')openBox(Number(select.value))};sidebar.append(select)}
 function syncFreezerNav(){let st=model.doorState();el('doorToggle').textContent=st.opened?'Close freezer':'Open freezer';el('innerDoor').hidden=!st.opened;el('innerDoor').value=String(st.slot);el('slideFreezerRack').hidden=!(st.opened&&st.slot===1);el('slideFreezerRack').textContent=st.pulled?'Return rack':'Slide rack'}
+let shelfWarm={ready:false,passes:0,ms:[]},warmTask=null;
+function ensureShelfWarm(){
+ if(shelfWarm.ready)return Promise.resolve();
+ if(warmTask)return warmTask;
+ const eligible=()=>stockReady&&!document.hidden&&!stock.visible&&(view==='overview'||view==='shelf');
+ warmTask=prewarmShelf({renderer,scene,camera,group:stock,moving:setShelfMoving,canRun:eligible}).then(r=>{shelfWarm=r;warmTask=null}).catch(()=>{warmTask=null});
+ return warmTask
+}
 function ensureStock(onReady){if(stockReady){onReady?.();return}if(onReady)stockWaiters.push(onReady);if(!stockTask)stockTask=makeShelfSteps();scheduleStock()}
-function scheduleStock(){if(stockReady||stockIdle)return;if(document.hidden)return;const cb=deadline=>{stockIdle=0;if(document.hidden)return;const start=performance.now();try{let result;do{result=stockTask.next();if(result.done){stockReady=true;stockTask=null;const callbacks=stockWaiters.splice(0);for(const fn of callbacks)fn();return}}while(performance.now()-start<8&&deadline.timeRemaining()>2);scheduleStock()}catch(e){stockTask=null;stockWaiters=[];el('status').hidden=false;el('status').textContent='Could not load shelf. Reload to try again.';console.error(e)}};
+function scheduleStock(){if(stockReady||stockIdle)return;if(document.hidden)return;const cb=deadline=>{stockIdle=0;if(document.hidden)return;const start=performance.now();try{let result;do{result=stockTask.next();if(result.done){stockReady=true;stockTask=null;const callbacks=stockWaiters.splice(0);for(const fn of callbacks)fn();if(view==='overview')ensureShelfWarm();return}}while(performance.now()-start<8&&deadline.timeRemaining()>2);scheduleStock()}catch(e){stockTask=null;stockWaiters=[];el('status').hidden=false;el('status').textContent='Could not load shelf. Reload to try again.';console.error(e)}};
  stockIdle=typeof requestIdleCallback==='function'?requestIdleCallback(cb,{timeout:80}):setTimeout(()=>cb({timeRemaining:()=>8}),16)}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&stockTask)scheduleStock()});
 function restoreStockParent(){if(stock&&stock.parent!==freezer)freezer.attach(stock)}
@@ -118,7 +127,8 @@ function showShelf(){restoreStockParent();switchNav('shelf');const epoch=navEpoc
    // Fit against exact geometry, then use the light visible surfaces only during movement.
    stock.visible=true;setShelfMoving(false);fit(stock,[-.09,.25,1],false,1.20,600,()=>{if(alive())setShelfMoving(false)});if(!motion.matches)setShelfMoving(true);stock.visible=false
   },()=>{if(!alive())return;stock.visible=true;targets=stock.userData.pickTargets;render()},()=>{if(alive()){syncFreezerNav();if(motion.matches)setShelfMoving(false)}});syncFreezerNav()};
- if(stockReady)begin();else{if(!model.doorState().opened)model.toggleDoor(motion.matches,()=>{});ensureStock(begin)}
+ const warmed=()=>{if(!alive())return;if(shelfWarm.ready){begin();return}el('hint').textContent='Preparing Shelf 2…';ensureShelfWarm().finally(()=>{if(alive()){el('hint').textContent='Shelf 2';begin()}})};
+ if(stockReady)warmed();else{if(!model.doorState().opened)model.toggleDoor(motion.matches,()=>{});ensureStock(warmed)}
  render()
 }
 function showLayout(){if(!stockReady){const epoch=navEpoch;ensureStock(()=>{if(navEpoch===epoch)showLayout()});return}switchNav('layout');detail.visible=false;scene.attach(stock);stock.visible=true;freezer.visible=false;floor.visible=false;targets=stock.userData.pickTargets;el('hint').textContent='Shelf 2 • Top view';appendText('h2','Shelf 2 • Top view');stats([['Boxes',17],['Vials',1139],['Empty slots',238]]);note('Illustrative arrangement.');chooseBoxList();appendText('p','Tap a box to view its vials.');fit(stock,[.005,1,.005],true,1.10)}
@@ -162,11 +172,11 @@ el('bottomView').onclick=()=>closedView(()=>{floor.visible=false;fit(freezer,[.5
 el('doorToggle').onclick=()=>{setShelfMoving(false);navEpoch++;cancelAnimationFrame(navFrame);restoreStockParent();if(!freezer.visible)showOverview();floor.visible=true;model.toggleDoor(motion.matches,()=>{if(!model.doorState().opened)if(stock)stock.visible=false;syncFreezerNav();fit(freezer,[.34,.19,1],false)});syncFreezerNav()};
 el('innerDoor').onchange=()=>{let n=Number(el('innerDoor').value);if(n===2){showShelf();return}setShelfMoving(false);navEpoch++;cancelAnimationFrame(navFrame);if(stock)stock.visible=false;model.selectInner(n,motion.matches,()=>{syncFreezerNav();fit(freezer,[-.1,.18,1],false)});syncFreezerNav()};
 el('slideFreezerRack').onclick=()=>{model.slideRack(motion.matches,()=>fit(freezer,[-.12,.18,1],false));syncFreezerNav()};
-el('overviewInfo').onclick=()=>{if(view!=='overview')return;sidebar.hidden=!sidebar.hidden;el('overviewInfo').setAttribute('aria-expanded',String(!sidebar.hidden))};
+el('overviewInfo').onclick=()=>{if(!['overview','shelf','layout'].includes(view))return;sidebar.hidden=!sidebar.hidden;el('overviewInfo').setAttribute('aria-expanded',String(!sidebar.hidden))};
 el('overview').onclick=showOverview;el('shelf').onclick=showShelf;el('back').onclick=showShelf;el('rack').onclick=showRack;el('layout').onclick=showLayout;el('closer').onclick=()=>zoom(.84);el('farther').onclick=()=>zoom(1/.84);
 function zoom(f){const off=camera.position.clone().sub(controls.target);pose(controls.target.clone(),off.normalize().toArray(),Math.max(.025,Math.min(12,off.length()*f)),true)}
 let start=null;renderer.domElement.addEventListener('pointerdown',e=>start=[e.clientX,e.clientY]);renderer.domElement.addEventListener('pointerup',e=>{if(!start||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);ray.setFromCamera(pointer,camera);scene.updateMatrixWorld(true);const hit=ray.intersectObjects(targets,false)[0];if(!hit)return;let id=hit.object.userData.lookup?hit.object.userData.lookup[hit.instanceId]:hit.object.userData.pick;if(hit.object.userData.kind==='box')openBox(id);else if(hit.object.userData.kind==='vial')slotSelect(id);else if(hit.object.userData.kind==='pax')selectPax(id);else if(hit.object.userData.kind==='rack')showRack()});
 (async()=>{try{let res=await fetch('./data/inventory.json');if(!res.ok)throw Error('inventory unavailable');data=await res.json();if(data.boxes.length!==17||data.boxes.reduce((a,b)=>a+Object.keys(b.slots).length,0)!==1139)throw Error('inventory map mismatch');
  model=await loadFreezer(render);freezer=model.group;scene.add(freezer);resize();showOverview();el('status').hidden=true;setTimeout(()=>{if(!document.hidden&&view==='overview')ensureStock()},350);
- window.inventoryPreview={renderer,scene,camera,controls,model,freezer,get stock(){return stock},get stockReady(){return stockReady},get shelfMoving(){return shelfMoving},data,get seatMetrics(){return seatMetrics},get performance(){return {renderCount,renderRequests}},get view(){return view},get activeBox(){return activeBox},showShelf,showLayout,openBox,showRack,slotSelect,selectPax,get rackMap(){return rackMap},get selection(){return selection}};
+ window.inventoryPreview={renderer,scene,camera,controls,model,freezer,get stock(){return stock},get stockReady(){return stockReady},get shelfMoving(){return shelfMoving},get prewarm(){return shelfWarm},data,get seatMetrics(){return seatMetrics},get performance(){return {renderCount,renderRequests}},get view(){return view},get activeBox(){return activeBox},showShelf,showLayout,openBox,showRack,slotSelect,selectPax,get rackMap(){return rackMap},get selection(){return selection}};
 }catch(e){el('status').textContent='Unable to load freezer: '+e.message;console.error(e)}})();

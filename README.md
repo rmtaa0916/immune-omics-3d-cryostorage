@@ -10,3 +10,5 @@ Run locally: npm install; npm run dev. Build: npm run build. This prototype does
 The common labware gallery mounts just one active WebGL viewer. Freezer stock is allocated on demand, redundant redraw requests coalesce per animation frame, bounds are cached, and old detail geometry is released. Fixed high detail and exact models remain unchanged.
 
 Repeated inventory model optimization: compact beveled ribs preserving the cap envelope, omit concealed occupied-slot seat guides only in shelf overview, depth-sorted transparent instances and lightweight selection bounds. Individual gallery assets remain exact. Native 390×844 DPR 2.2 visual test: shelf 30.46M→8.63M triangles / 507→123 calls; box 614→46 calls; rack 933→31 calls.
+
+Coldwatch V75 integration retains its original laboratory and camera environment, attaches the existing dummy Shelf 2 stock to the native freezer model, and uses a version-pinned spatial engine. Model selectors are compact; freezer controls render inside the viewport. One-time offscreen prewarm uses both motion and final geometry and restores the original framebuffer.
