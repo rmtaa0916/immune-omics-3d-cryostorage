@@ -16,26 +16,45 @@ function drawNow(){renderFrame=0;if(document.hidden)return;sortTransparentInstan
 function render(){renderRequests++;if(!renderFrame&&!document.hidden)renderFrame=requestAnimationFrame(drawNow)}
 document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAnimationFrame(renderFrame);renderFrame=0}else render()});
 window.addEventListener('pagehide',()=>{cancelAnimationFrame(renderFrame);cancelAnimationFrame(navFrame);controls.dispose();renderer.dispose();renderer.forceContextLoss()});
-controls.addEventListener('change',render);controls.addEventListener('start',()=>cancelAnimationFrame(navFrame));
+controls.addEventListener('change',render);controls.addEventListener('start',()=>{cancelAnimationFrame(navFrame);setShelfMoving(false)});
 let sizedW=0,sizedH=0;function resize(){const w=Math.max(1,viewport.clientWidth),h=Math.max(1,viewport.clientHeight);if(w===sizedW&&h===sizedH)return;sizedW=w;sizedH=h;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();render()}
 new ResizeObserver(resize).observe(viewport);
 function visible(root){let points=[];root.updateMatrixWorld(true);root.traverse(o=>{if(!o.isMesh)return;for(let p=o;p;p=p.parent)if(!p.visible)return;let g=o.geometry;if(!g?.attributes?.position)return;let b;if(o.isInstancedMesh){if(!o.boundingBox)o.computeBoundingBox();b=o.boundingBox}else{if(!g.boundingBox)g.computeBoundingBox();b=g.boundingBox}if(!b||b.isEmpty())return;for(let x of [b.min.x,b.max.x])for(let y of [b.min.y,b.max.y])for(let z of [b.min.z,b.max.z])points.push(new T.Vector3(x,y,z).applyMatrix4(o.matrixWorld))});return points}
 function bounds(root){return new T.Box3().setFromPoints(visible(root))}
-function pose(target,dir,d,snap=false,duration=720){cancelAnimationFrame(navFrame);let n=new T.Vector3(...dir).normalize(),startT=controls.target.clone(),off=camera.position.clone().sub(startT),startD=off.length();
+function pose(target,dir,d,snap=false,duration=720,onDone=()=>{}){cancelAnimationFrame(navFrame);let n=new T.Vector3(...dir).normalize(),startT=controls.target.clone(),off=camera.position.clone().sub(startT),startD=off.length();
  function set(t,pos){controls.target.copy(t);camera.position.copy(pos);controls.update();render()}
- if(snap||motion.matches||startD<.001){set(target,target.clone().addScaledVector(n,d));return}
- let n0=off.normalize(),q=new T.Quaternion().setFromUnitVectors(n0,n),t0=performance.now();function tick(t){let a=Math.min(1,(t-t0)/duration),u=a*a*(3-2*a),v=startT.clone().lerp(target,u),dir=n0.clone().applyQuaternion(new T.Quaternion().identity().slerp(q,u));set(v,v.clone().addScaledVector(dir,startD+(d-startD)*u));if(a<1)navFrame=requestAnimationFrame(tick)}navFrame=requestAnimationFrame(tick)}
-function fit(root,dir=[.35,.2,1],snap=true,margin=1.13,duration=720){const pts=visible(root);if(!pts.length)return;let box=new T.Box3().setFromPoints(pts),center=box.getCenter(new T.Vector3()),n=new T.Vector3(...dir).normalize(),r=new T.Vector3(0,1,0).cross(n).normalize(),u=n.clone().cross(r).normalize(),tv=Math.tan(20*Math.PI/180),th=tv*camera.aspect,d=0;for(let p of pts){let v=p.clone().sub(center);d=Math.max(d,v.dot(n)+Math.max(Math.abs(v.dot(r))/th,Math.abs(v.dot(u))/tv))}pose(center,dir,Math.max(.04,d*margin),snap,duration)}
+ if(snap||motion.matches||startD<.001){set(target,target.clone().addScaledVector(n,d));onDone();return}
+ let n0=off.normalize(),q=new T.Quaternion().setFromUnitVectors(n0,n),t0=performance.now();function tick(t){let a=Math.min(1,(t-t0)/duration),u=a*a*(3-2*a),v=startT.clone().lerp(target,u),dir=n0.clone().applyQuaternion(new T.Quaternion().identity().slerp(q,u));set(v,v.clone().addScaledVector(dir,startD+(d-startD)*u));if(a<1)navFrame=requestAnimationFrame(tick);else{navFrame=0;onDone()}}navFrame=requestAnimationFrame(tick)}
+function fit(root,dir=[.35,.2,1],snap=true,margin=1.13,duration=720,onDone=()=>{}){const pts=visible(root);if(!pts.length)return;let box=new T.Box3().setFromPoints(pts),center=box.getCenter(new T.Vector3()),n=new T.Vector3(...dir).normalize(),r=new T.Vector3(0,1,0).cross(n).normalize(),u=n.clone().cross(r).normalize(),tv=Math.tan(20*Math.PI/180),th=tv*camera.aspect,d=0;for(let p of pts){let v=p.clone().sub(center);d=Math.max(d,v.dot(n)+Math.max(Math.abs(v.dot(r))/th,Math.abs(v.dot(u))/tv))}pose(center,dir,Math.max(.04,d*margin),snap,duration,onDone)}
 function label(text,w=.1,h=.027){let c=document.createElement('canvas');c.width=512;c.height=128;let x=c.getContext('2d');x.fillStyle='#f7fafaff';x.beginPath();x.roundRect(3,3,506,122,14);x.fill();x.fillStyle='#193541';x.font='bold 42px Arial';x.textAlign='center';x.textBaseline='middle';x.fillText(text,256,64,490);let tx=new T.CanvasTexture(c);tx.colorSpace=T.SRGBColorSpace;let m=new T.Mesh(new T.PlaneGeometry(w,h),new T.MeshBasicMaterial({map:tx,transparent:true,depthWrite:false}));m.rotation.x=-Math.PI/2;return m}
 function appendText(tag,text,klass=''){let x=document.createElement(tag);x.textContent=text;if(klass)x.className=klass;sidebar.append(x);return x}
 function stats(values){let s=document.createElement('div');s.className='stats';for(let [label,val] of values){let x=document.createElement('div'),n=document.createElement('strong');n.textContent=val;x.append(n,document.createTextNode(label));s.append(x)}sidebar.append(s)}
 function note(s){appendText('div',s,'note')}
-function switchNav(v){navEpoch++;cancelAnimationFrame(navFrame);model?.stopDoors();view=v;const isOverview=v==='overview';document.querySelector('main').classList.toggle('overview-mode',isOverview);sidebar.hidden=isOverview;el('overviewInfo').hidden=!isOverview;el('overviewInfo').setAttribute('aria-expanded','false');if(v==='shelf')requestAnimationFrame(resize);else resize();for(let id of ['overview','shelf','rack'])el(id).classList.toggle('active',id===v||(id==='shelf'&&(v==='box'||v==='layout')));el('back').hidden=!(v==='box'||v==='layout');el('layout').hidden=!(v==='shelf'||v==='layout');sidebar.replaceChildren();targets=[];selection=null;el('freezerNav').hidden=!(v==='overview'||v==='shelf')}
+function switchNav(v){setShelfMoving(false);navEpoch++;cancelAnimationFrame(navFrame);model?.stopDoors();view=v;const isOverview=v==='overview';document.querySelector('main').classList.toggle('overview-mode',isOverview);sidebar.hidden=isOverview;el('overviewInfo').hidden=!isOverview;el('overviewInfo').setAttribute('aria-expanded','false');if(v==='shelf')requestAnimationFrame(resize);else resize();for(let id of ['overview','shelf','rack'])el(id).classList.toggle('active',id===v||(id==='shelf'&&(v==='box'||v==='layout')));el('back').hidden=!(v==='box'||v==='layout');el('layout').hidden=!(v==='shelf'||v==='layout');sidebar.replaceChildren();targets=[];selection=null;el('freezerNav').hidden=!(v==='overview'||v==='shelf')}
 function displayName(s){return String(s??'').replace(/_+/g,' ').replace(/\s+/g,' ').trim()}
 function short(b){return (b.phase==='Validation'?'V':'D')+'-'+(b.kind.startsWith('Normal')?'N':'A')+b.name.split('_').at(-1)}
 const rowFor=b=>b.phase==='Discovery'?(b.kind.startsWith('Normal')?0:2):(b.kind.startsWith('Normal')?1:3);
 const colFor=b=>Number(b.name.split('_').at(-1))-1;
 const sortV=new T.Vector3(),sortDir=new T.Vector3(),sortPos=new T.Vector3();
+let shelfMoving=false;
+function setShelfMoving(on){
+ if(!stock||!stockReady)return;
+ if(!stock.userData.motionMeshes){
+  const list=[];
+  stock.traverse(o=>{if(!o.isMesh||!o.visible)return;
+   const g=o.geometry,tri=(g.index?.count||g.attributes.position.count)/3*(o.count||1);
+   if(o.name==='Ribbed external screw cap'&&g.parameters?.points&&o.isInstancedMesh){
+    const q=g.parameters,compact=new T.LatheGeometry(q.points,32,q.phiStart,q.phiLength);
+    list.push({o,exact:g,compact,visible:o.visible});
+   }else if(o.isInstancedMesh&&((!o.name&&o.count>10000&&tri>100000)||o.name==='81 curved lower vial-centering seats'||o.name==='deep 81 individual compartment walls')){
+    list.push({o,visible:o.visible});
+   }
+  });stock.userData.motionMeshes=list
+ }
+ if(shelfMoving===on)return;shelfMoving=on;
+ for(const m of stock.userData.motionMeshes){if(m.compact)m.o.geometry=on?m.compact:m.exact;else m.o.visible=on?false:m.visible}
+ render()
+}
 function sortTransparentInstances(){scene.updateMatrixWorld(true);camera.updateMatrixWorld(true);camera.getWorldDirection(sortDir);camera.getWorldPosition(sortPos);scene.traverse(o=>{const list=o.userData.sortedInstances;if(!list)return;for(let p=o;p;p=p.parent)if(!p.visible)return;for(const entry of list){sortV.setFromMatrixPosition(entry.matrix).applyMatrix4(o.matrixWorld).sub(sortPos);entry.depth=sortV.dot(sortDir)}list.sort((a,b)=>b.depth-a.depth);for(let i=0;i<list.length;i++){o.setMatrixAt(i,list[i].matrix);o.userData.lookup[i]=list[i].id}o.instanceMatrix.needsUpdate=true})}
 function compactRib(w,h,d,r){const half=[w/2,h/2,d/2],points=[];for(let i=0;i<3;i++)for(let a of [-1,1])for(let b of [-1,1])for(let c of [-1,1]){const signs=[a,b,c];const v=half.map((x,j)=>(x-(i===j?0:r))*signs[j]);points.push(new T.Vector3(...v))}return new ConvexGeometry(points)}
 function optimizeRepeatedCapRibs(root){root.traverse(o=>{if(!o.isInstancedMesh||o.count!==32||!o.material?.color)return;const g=o.geometry;if(g.type!=='RoundedBoxGeometry')return;g.computeBoundingBox();const size=g.boundingBox.getSize(new T.Vector3());if(size.y<.004||size.y>.007||size.x>.001)return;const next=compactRib(size.x,size.y,size.z,.000055);o.geometry=next;g.dispose()})}
@@ -95,7 +114,10 @@ function restoreStockParent(){if(stock&&stock.parent!==freezer)freezer.attach(st
 function showOverview(){restoreStockParent();switchNav('overview');detail.visible=false;freezer.visible=true;if(stock)stock.visible=false;floor.visible=true;model.resetDoors(motion.matches,()=>fit(freezer,[.35,.2,1],false));el('hint').textContent='Freezer';appendText('h2','Inventory');stats([['Boxes',17],['Vials',1139],['PAXgene',16]]);note('Demo IDs. Box and tube positions are illustrative.');syncFreezerNav();fit(freezer,[.34,.19,1],true)}
 function showShelf(){restoreStockParent();switchNav('shelf');const epoch=navEpoch;detail.visible=false;freezer.visible=true;if(stock)stock.visible=false;floor.visible=true;targets=[];el('hint').textContent='Shelf 2';appendText('h2','Shelf 2 • 17 cryoboxes + PAXgene rack');stats([['Normal',10],['Activated',7],['Empty slots',238]]);note('Illustrative box and tube positions.');chooseBoxList();appendText('p','Tap a box or select it from the list.');
  const alive=()=>view==='shelf'&&navEpoch===epoch;
- const begin=()=>{if(!alive())return;restoreStockParent();model.openShelf2(motion.matches,()=>{if(!alive())return;stock.visible=true;fit(stock,[-.09,.25,1],false,1.20,600);stock.visible=false},()=>{if(!alive())return;stock.visible=true;targets=stock.userData.pickTargets;render()},()=>{if(alive())syncFreezerNav()});syncFreezerNav()};
+ const begin=()=>{if(!alive())return;restoreStockParent();model.openShelf2(motion.matches,()=>{if(!alive())return;
+   // Fit against exact geometry, then use the light visible surfaces only during movement.
+   stock.visible=true;setShelfMoving(false);fit(stock,[-.09,.25,1],false,1.20,600,()=>{if(alive())setShelfMoving(false)});if(!motion.matches)setShelfMoving(true);stock.visible=false
+  },()=>{if(!alive())return;stock.visible=true;targets=stock.userData.pickTargets;render()},()=>{if(alive()){syncFreezerNav();if(motion.matches)setShelfMoving(false)}});syncFreezerNav()};
  if(stockReady)begin();else{if(!model.doorState().opened)model.toggleDoor(motion.matches,()=>{});ensureStock(begin)}
  render()
 }
@@ -133,12 +155,12 @@ function showRack(){
  for(const x of unassigned){let b=document.createElement('button');b.dataset.pax=x.index;b.textContent=x.specimenId+' · unassigned';b.onclick=()=>selectPax(x.index);list.append(b)}
  sidebar.append(list);fit(detail,[.45,.65,1],true,1.11)
 }
-function closedView(fn){navEpoch++;cancelAnimationFrame(navFrame);if(view!=='overview'&&view!=='shelf')showOverview();restoreStockParent();detail.visible=false;freezer.visible=true;if(stock)stock.visible=false;floor.visible=true;model.resetDoors(motion.matches,()=>{syncFreezerNav();fn()});syncFreezerNav()}
+function closedView(fn){setShelfMoving(false);navEpoch++;cancelAnimationFrame(navFrame);if(view!=='overview'&&view!=='shelf')showOverview();restoreStockParent();detail.visible=false;freezer.visible=true;if(stock)stock.visible=false;floor.visible=true;model.resetDoors(motion.matches,()=>{syncFreezerNav();fn()});syncFreezerNav()}
 el('panelView').onclick=()=>closedView(()=>pose(new T.Vector3(-.16,1.28,.48),[0,0,1],Math.max(.94,.43/(Math.tan(20*Math.PI/180)*camera.aspect)),false));
 el('rearView').onclick=()=>closedView(()=>fit(freezer,[-.08,.13,-1],false));
 el('bottomView').onclick=()=>closedView(()=>{floor.visible=false;fit(freezer,[.5,-1,.6],false)});
-el('doorToggle').onclick=()=>{navEpoch++;cancelAnimationFrame(navFrame);restoreStockParent();if(!freezer.visible)showOverview();floor.visible=true;model.toggleDoor(motion.matches,()=>{if(!model.doorState().opened)if(stock)stock.visible=false;syncFreezerNav();fit(freezer,[.34,.19,1],false)});syncFreezerNav()};
-el('innerDoor').onchange=()=>{let n=Number(el('innerDoor').value);if(n===2){showShelf();return}navEpoch++;cancelAnimationFrame(navFrame);if(stock)stock.visible=false;model.selectInner(n,motion.matches,()=>{syncFreezerNav();fit(freezer,[-.1,.18,1],false)});syncFreezerNav()};
+el('doorToggle').onclick=()=>{setShelfMoving(false);navEpoch++;cancelAnimationFrame(navFrame);restoreStockParent();if(!freezer.visible)showOverview();floor.visible=true;model.toggleDoor(motion.matches,()=>{if(!model.doorState().opened)if(stock)stock.visible=false;syncFreezerNav();fit(freezer,[.34,.19,1],false)});syncFreezerNav()};
+el('innerDoor').onchange=()=>{let n=Number(el('innerDoor').value);if(n===2){showShelf();return}setShelfMoving(false);navEpoch++;cancelAnimationFrame(navFrame);if(stock)stock.visible=false;model.selectInner(n,motion.matches,()=>{syncFreezerNav();fit(freezer,[-.1,.18,1],false)});syncFreezerNav()};
 el('slideFreezerRack').onclick=()=>{model.slideRack(motion.matches,()=>fit(freezer,[-.12,.18,1],false));syncFreezerNav()};
 el('overviewInfo').onclick=()=>{if(view!=='overview')return;sidebar.hidden=!sidebar.hidden;el('overviewInfo').setAttribute('aria-expanded',String(!sidebar.hidden))};
 el('overview').onclick=showOverview;el('shelf').onclick=showShelf;el('back').onclick=showShelf;el('rack').onclick=showRack;el('layout').onclick=showLayout;el('closer').onclick=()=>zoom(.84);el('farther').onclick=()=>zoom(1/.84);
@@ -146,5 +168,5 @@ function zoom(f){const off=camera.position.clone().sub(controls.target);pose(con
 let start=null;renderer.domElement.addEventListener('pointerdown',e=>start=[e.clientX,e.clientY]);renderer.domElement.addEventListener('pointerup',e=>{if(!start||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);ray.setFromCamera(pointer,camera);scene.updateMatrixWorld(true);const hit=ray.intersectObjects(targets,false)[0];if(!hit)return;let id=hit.object.userData.lookup?hit.object.userData.lookup[hit.instanceId]:hit.object.userData.pick;if(hit.object.userData.kind==='box')openBox(id);else if(hit.object.userData.kind==='vial')slotSelect(id);else if(hit.object.userData.kind==='pax')selectPax(id);else if(hit.object.userData.kind==='rack')showRack()});
 (async()=>{try{let res=await fetch('./data/inventory.json');if(!res.ok)throw Error('inventory unavailable');data=await res.json();if(data.boxes.length!==17||data.boxes.reduce((a,b)=>a+Object.keys(b.slots).length,0)!==1139)throw Error('inventory map mismatch');
  model=await loadFreezer(render);freezer=model.group;scene.add(freezer);resize();showOverview();el('status').hidden=true;setTimeout(()=>{if(!document.hidden&&view==='overview')ensureStock()},350);
- window.inventoryPreview={renderer,scene,camera,controls,model,freezer,get stock(){return stock},get stockReady(){return stockReady},data,get seatMetrics(){return seatMetrics},get performance(){return {renderCount,renderRequests}},get view(){return view},get activeBox(){return activeBox},showShelf,showLayout,openBox,showRack,slotSelect,selectPax,get rackMap(){return rackMap},get selection(){return selection}};
+ window.inventoryPreview={renderer,scene,camera,controls,model,freezer,get stock(){return stock},get stockReady(){return stockReady},get shelfMoving(){return shelfMoving},data,get seatMetrics(){return seatMetrics},get performance(){return {renderCount,renderRequests}},get view(){return view},get activeBox(){return activeBox},showShelf,showLayout,openBox,showRack,slotSelect,selectPax,get rackMap(){return rackMap},get selection(){return selection}};
 }catch(e){el('status').textContent='Unable to load freezer: '+e.message;console.error(e)}})();
