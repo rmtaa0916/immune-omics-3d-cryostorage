@@ -25,7 +25,7 @@ function label(text,w=.1,h=.027){let c=document.createElement('canvas');c.width=
 function appendText(tag,text,klass=''){let x=document.createElement(tag);x.textContent=text;if(klass)x.className=klass;sidebar.append(x);return x}
 function stats(values){let s=document.createElement('div');s.className='stats';for(let [label,val] of values){let x=document.createElement('div'),n=document.createElement('strong');n.textContent=val;x.append(n,document.createTextNode(label));s.append(x)}sidebar.append(s)}
 function note(s){appendText('div',s,'note')}
-function switchNav(v){view=v;for(let id of ['overview','shelf','rack'])el(id).classList.toggle('active',id===v||(id==='shelf'&&(v==='box'||v==='layout')));el('back').hidden=!(v==='box'||v==='layout');el('layout').hidden=!(v==='shelf'||v==='layout');sidebar.replaceChildren();targets=[];selection=null}
+function switchNav(v){view=v;for(let id of ['overview','shelf','rack'])el(id).classList.toggle('active',id===v||(id==='shelf'&&(v==='box'||v==='layout')));el('back').hidden=!(v==='box'||v==='layout');el('layout').hidden=!(v==='shelf'||v==='layout');sidebar.replaceChildren();targets=[];selection=null;el('freezerNav').hidden=!(v==='overview'||v==='shelf')}
 function short(b){return (b.phase==='Validation'?'V':'D')+'-'+(b.kind.startsWith('Normal')?'N':'A')+b.name.split('_').at(-1)}
 const rowFor=b=>b.phase==='Discovery'?(b.kind.startsWith('Normal')?0:2):(b.kind.startsWith('Normal')?1:3);
 const colFor=b=>Number(b.name.split('_').at(-1))-1;
@@ -33,13 +33,26 @@ function repeatExact(root,placements,parent,kind){root.updateMatrixWorld(true);l
  for(let m of meshes){for(let p=m;p;p=p.parent)if(!p.visible){m=null;break}if(!m)continue;
   let parts=[];if(m.isInstancedMesh){for(let i=0;i<m.count;i++){let mx=new T.Matrix4();m.getMatrixAt(i,mx);parts.push(m.matrixWorld.clone().multiply(mx))}}else parts=[m.matrixWorld.clone()];
   const trans=(Array.isArray(m.material)?m.material:[m.material]).some(a=>a.transparent||a.transmission>0||a.opacity<1);
-  if(trans){for(let j=0;j<placements.length;j++)for(let mat of parts){let mesh=new T.Mesh(m.geometry,m.material);mesh.matrixAutoUpdate=false;mesh.matrix.copy(placements[j].matrix.clone().multiply(mat));mesh.name=m.name;mesh.renderOrder=m.renderOrder;mesh.userData.pick=placements[j].id;mesh.userData.kind=kind;parent.add(mesh);hits.push(mesh)}}
+  if(trans&&kind!=='rack'){for(let j=0;j<placements.length;j++)for(let mat of parts){let mesh=new T.Mesh(m.geometry,m.material);mesh.matrixAutoUpdate=false;mesh.matrix.copy(placements[j].matrix.clone().multiply(mat));mesh.name=m.name;mesh.renderOrder=m.renderOrder;mesh.userData.pick=placements[j].id;mesh.userData.kind=kind;parent.add(mesh);hits.push(mesh)}}
   else{let mesh=new T.InstancedMesh(m.geometry,m.material,placements.length*parts.length),lookup=[];let index=0;for(let j=0;j<placements.length;j++)for(let mat of parts){mesh.setMatrixAt(index++,placements[j].matrix.clone().multiply(mat));lookup.push(placements[j].id)}mesh.name=m.name;mesh.renderOrder=m.renderOrder;mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();mesh.userData.lookup=lookup;mesh.userData.kind=kind;parent.add(mesh);hits.push(mesh)}
  }
  return hits
 }
 function floorSeat(box){box.updateMatrixWorld(true);let floorMesh;box.traverse(o=>{if(o.isMesh&&/white molded base plate/i.test(o.name))floorMesh=o});if(!floorMesh)throw Error('Exact box floor not found');return new T.Box3().setFromObject(floorMesh).max.y+.00018}
 function matrix(x,y,z,scale=1){return new T.Matrix4().compose(new T.Vector3(x,y,z),new T.Quaternion(),new T.Vector3(scale,scale,scale))}
+function makePaxAssembly(kind='pax'){
+ const group=new T.Group();group.name='PAXgene tube rack';
+ const rack=createTubeRack(T),tube=createPaxgeneTube(T,{filled:true});group.add(rack);
+ const rb=bounds(rack),tb=bounds(tube),center=tb.getCenter(new T.Vector3()),sx=205/209,sz=98/99,small=[];
+ for(const z of [-36,0,36])for(const x of [-90.6,-54.4,-18.1,18.1,54.4,90.6])small.push({x:x*.001*sx,z:z*.001*sz,r:.0085});
+ const assigned=data.paxgene.map((x,index)=>({...x,index})).filter(x=>x.location==='-80_TUBERACK');if(assigned.length!==16)throw Error('Rack assignment mismatch');
+ const bottomY=rb.min.y+.0015,topY=bottomY+tb.max.y-tb.min.y;
+ const map=small.map((h,i)=>({...h,slot:'ABC'[Math.floor(i/6)]+String(i%6+1),record:assigned[i]??null,topY}));
+ const placements=map.filter(h=>h.record).map(h=>({id:h.record.index,matrix:matrix(h.x-center.x,bottomY-tb.min.y,h.z-center.z)}));
+ const hits=repeatExact(tube,placements,group,kind);
+ if(kind==='rack')rack.traverse(o=>{if(o.isMesh){o.userData.kind='rack';o.userData.pick=0;hits.push(o)}});
+ return {group,hits,map,rb}
+}
 function makeShelf(){stock=new T.Group();stock.name='Proposed 2nd shelf box arrangement';freezer.add(stock);
  const template=createCryobox(T,{lidOpen:false}),b=bounds(template),size=b.getSize(new T.Vector3());if(Math.abs(size.x-.133)>.012)throw Error('Cryobox scale outside verified model');const cx=(b.min.x+b.max.x)/2,cz=(b.min.z+b.max.z)/2;
  let placements=data.boxes.map((b,i)=>{let x=(colFor(b)-2)*.14,z=.17-rowFor(b)*.14,y=1.17;let p={matrix:matrix(x-cx,y-bounds(template).min.y,z-cz),id:i};let text=label(short(b)+' • '+Object.keys(b.slots).length,.095,.023);text.position.set(x,y+.055,z);stock.add(text);return p});
@@ -51,16 +64,17 @@ function makeShelf(){stock=new T.Group();stock.name='Proposed 2nd shelf box arra
  let caps=[];for(let i=0;i<data.boxes.length;i++){const bb=data.boxes[i],x=(colFor(bb)-2)*.14-cx,z=.17-rowFor(bb)*.14-cz,y=1.17-b.min.y;
  for(let coord of Object.keys(bb.slots)){let row=rows.indexOf(coord[0]),col=Number(coord.slice(1))-1;caps.push({matrix:matrix(x+(col-4)*pitch-vc.x,y+seat-vb.min.y,z+(row-4)*pitch-vc.z),id:i})}}
  stock.userData.hits.push(...repeatExact(capVial,caps,stock,'box'));seatMetrics={floorY:+seat.toFixed(4),topY:+(seat+vb.max.y-vb.min.y).toFixed(4),diameter:+vb.getSize(new T.Vector3()).x.toFixed(4),shelfOccupied:caps.length,capMeshes:capCount};
- if(seatMetrics.topY>.053||.01075>pitch-.0019||.0135>pitch)throw Error('Vial exceeds physical cryobox dimensions: '+JSON.stringify(seatMetrics));stock.visible=false;
+ if(seatMetrics.topY>.053||.01075>pitch-.0019||.0135>pitch)throw Error('Vial exceeds physical cryobox dimensions: '+JSON.stringify(seatMetrics));const pax=makePaxAssembly('rack');pax.group.name='PAXgene rack on Shelf 2';pax.group.position.set(.21,1.17-pax.rb.min.y,-.25);stock.add(pax.group);stock.userData.hits.push(...pax.hits);stock.userData.rackOnShelf2=true;stock.userData.rackTubeCount=16;stock.visible=false;
 }
 function chooseBoxList(){let select=document.createElement('select');select.id='boxSelect';select.setAttribute('aria-label','Select box');let empty=document.createElement('option');empty.value='';empty.textContent='Select a cryobox to inspect';select.append(empty);for(let i=0;i<data.boxes.length;i++){const b=data.boxes[i],o=document.createElement('option');o.value=String(i);o.textContent=short(b)+' | '+b.name+' ('+Object.keys(b.slots).length+'/81)';select.append(o)}select.onchange=()=>{if(select.value!=='')openBox(Number(select.value))};sidebar.append(select)}
+function syncFreezerNav(){let st=model.doorState();el('doorToggle').textContent=st.opened?'Close freezer':'Open freezer';el('innerDoor').hidden=!st.opened;el('innerDoor').value=String(st.slot);el('slideFreezerRack').hidden=!(st.opened&&st.slot===1);el('slideFreezerRack').textContent=st.pulled?'Return rack':'Slide rack'}
 function restoreStockParent(){if(stock.parent!==freezer)freezer.attach(stock)}
-function showOverview(){restoreStockParent();switchNav('overview');detail.visible=false;freezer.visible=true;stock.visible=false;floor.visible=true;model.resetDoors(motion.matches,()=>fit(freezer,[.35,.2,1],false));el('hint').textContent='V72 freezer • select Shelf 2 to inspect recorded box maps';appendText('h2','Cryostorage overview');stats([['Boxes',17],['Mapped slots',1139],['Rack IDs',16]]);note('Dummy specimen identifiers. Shelf 2 is recorded; physical box ordering is proposed.');appendText('p','Open the shelf or inspect the unassigned PAXgene rack. The tracker is not edited.');fit(freezer,[.34,.19,1],true)}
-function showShelf(){restoreStockParent();switchNav('shelf');detail.visible=false;freezer.visible=true;stock.visible=true;floor.visible=true;targets=stock.userData.hits;el('hint').textContent='2nd shelf • proposed arrangement (top-down numbering assumed)';appendText('h2','2nd shelf · 17 cryoboxes');stats([['Normal',10],['Activated',7],['Empty slots',238]]);note('Recorded box names and slots; arrangement is illustrative, not confirmed physical order.');chooseBoxList();appendText('p','Tap a box or select its name. D = Discovery, V = Validation, N = Normal, A = Activated.');
- const final=()=>fit(stock,[-.09,.25,1],false,1.20);
+function showOverview(){restoreStockParent();switchNav('overview');detail.visible=false;freezer.visible=true;stock.visible=false;floor.visible=true;model.resetDoors(motion.matches,()=>fit(freezer,[.35,.2,1],false));el('hint').textContent='V72 freezer • select Shelf 2 to inspect recorded box maps';appendText('h2','Cryostorage overview');stats([['Boxes',17],['Mapped slots',1139],['Rack IDs',16]]);note('Dummy specimen identifiers. Shelf 2 is recorded; physical box ordering is proposed.');appendText('p','Open Shelf 2 to inspect cryoboxes and PAXgene rack. The tracker is not edited.');syncFreezerNav();fit(freezer,[.34,.19,1],true)}
+function showShelf(){restoreStockParent();switchNav('shelf');detail.visible=false;freezer.visible=true;stock.visible=true;floor.visible=true;targets=stock.userData.hits;el('hint').textContent='Shelf 2 • cryoboxes + PAXgene rack (order proposed)';appendText('h2','2nd shelf · 17 cryoboxes + PAXgene rack');stats([['Normal',10],['Activated',7],['Empty slots',238]]);note('PAXgene rack on Shelf 2 as directed. Individual box and tube order remains proposed.');chooseBoxList();appendText('p','Tap a box or select its name. D = Discovery, V = Validation, N = Normal, A = Activated.');
+ const final=()=>{syncFreezerNav();fit(stock,[-.09,.25,1],false,1.20)};
  if(!model.doorState().opened)model.toggleDoor(motion.matches,()=>model.selectInner(2,motion.matches,final));else model.selectInner(2,motion.matches,final);render()
 }
-function showLayout(){switchNav('layout');detail.visible=false;scene.attach(stock);stock.visible=true;freezer.visible=false;floor.visible=false;targets=stock.userData.hits;el('hint').textContent='Isolated shelf inspection · top view (proposed arrangement)';appendText('h2','2nd shelf · top-view map');stats([['Boxes',17],['Mapped slots',1139],['Empty slots',238]]);note('Virtual isolated shelf for inspection. No physical location or movement is claimed.');chooseBoxList();appendText('p','Tap any labeled box to inspect the dummy specimen IDs.');fit(stock,[.005,1,.005],true,1.10)}
+function showLayout(){switchNav('layout');detail.visible=false;scene.attach(stock);stock.visible=true;freezer.visible=false;floor.visible=false;targets=stock.userData.hits;el('hint').textContent='Isolated shelf inspection · top view (proposed arrangement)';appendText('h2','Shelf 2 · top-view map including PAXgene');stats([['Boxes',17],['Mapped slots',1139],['Empty slots',238]]);note('Virtual isolated shelf for inspection. No physical location or movement is claimed.');chooseBoxList();appendText('p','Tap any labeled box to inspect the dummy specimen IDs.');fit(stock,[.005,1,.005],true,1.10)}
 function clearDetail(){for(let c of [...detail.children])detail.remove(c);detail.visible=true}
 function slotSelect(coord){if(activeBox===null)return;const b=data.boxes[activeBox],v=b.slots[coord];selection=coord;const id=el('selectedID');if(id)id.textContent=v?coord+' · '+v:coord+' · empty';const cp=el('copyID');if(cp){cp.disabled=!v;cp.onclick=()=>{if(v)navigator.clipboard?.writeText(v).catch(()=>{})}}for(let n of document.querySelectorAll('.grid button'))n.classList.toggle('chosen',n.dataset.slot===coord)}
 function openBox(index){if(!Number.isInteger(index)||!data.boxes[index])return;switchNav('box');activeBox=index;freezer.visible=false;stock.visible=false;floor.visible=false;clearDetail();
@@ -80,21 +94,12 @@ function selectPax(index){
 }
 function showRack(){
  switchNav('rack');activeBox=null;freezer.visible=false;stock.visible=false;floor.visible=false;clearDetail();rackHighlight=null;
- const rack=createTubeRack(T),tube=createPaxgeneTube(T,{filled:true});detail.add(rack);
- const rb=bounds(rack),tb=bounds(tube),center=tb.getCenter(new T.Vector3());
- // Exact V28 matched 28-well rack drawing: three rows of six compatible 17 mm openings.
- const sx=205/209,sz=98/99,small=[];for(const z of [-36,0,36])for(const x of [-90.6,-54.4,-18.1,18.1,54.4,90.6])small.push({x:x*.001*sx,z:z*.001*sz,r:.0085});
- const assigned=data.paxgene.map((x,index)=>({...x,index})).filter(x=>x.location==='-80_TUBERACK');
+ const assembly=makePaxAssembly('pax');detail.add(assembly.group);rackMap=assembly.map;targets=assembly.hits;
  const unassigned=data.paxgene.map((x,index)=>({...x,index})).filter(x=>x.location!=='-80_TUBERACK');
- if(assigned.length!==16||unassigned.length!==10||small.length!==18)throw Error('Rack data mismatch');
- const bottomY=rb.min.y+.0015,topY=bottomY+tb.max.y-tb.min.y;
- rackMap=small.map((h,i)=>({...h,slot:'ABC'[Math.floor(i/6)]+String(i%6+1),record:assigned[i]??null,topY}));
- const placements=rackMap.filter(h=>h.record).map(h=>({id:h.record.index,matrix:matrix(h.x-center.x,bottomY-tb.min.y,h.z-center.z)}));
- targets=repeatExact(tube,placements,detail,'pax');
  rackHighlight=new T.Mesh(new T.RingGeometry(.010,.012,48),new T.MeshBasicMaterial({color:0x17a9c8,side:T.DoubleSide,depthTest:false,transparent:true,opacity:.9}));rackHighlight.rotation.x=-Math.PI/2;rackHighlight.visible=false;rackHighlight.renderOrder=500;detail.add(rackHighlight);
  el('hint').textContent='PAXgene · 16 filled tubes in proposed rack positions';
  appendText('h2','PAXgene tube rack');stats([['Rack tubes',16],['Small holes',18],['Unlocated',10]]);
- note('Proposed hole assignment only. The tracker confirms rack membership, not the rack shelf or individual holes. The ten unlocated tubes are not placed.');
+ note('Proposed hole assignment only. Shelf 2 placement confirmed by owner; individual tube holes are proposed. The ten unlocated tubes are not placed.');
  let val=appendText('div','Tap a tube or select its dummy ID','idbox');val.id='selectedRack';
  let list=document.createElement('div');list.className='list';let g=document.createElement('div');g.className='group';g.textContent='Proposed rack positions';list.append(g);
  for(const h of rackMap){if(!h.record)continue;let b=document.createElement('button');b.dataset.pax=h.record.index;b.textContent=h.slot+' · '+h.record.specimenId;b.onclick=()=>selectPax(h.record.index);list.append(b)}
@@ -103,9 +108,16 @@ function showRack(){
  for(const x of unassigned){let b=document.createElement('button');b.dataset.pax=x.index;b.textContent=x.specimenId+' · unassigned';b.onclick=()=>selectPax(x.index);list.append(b)}
  sidebar.append(list);fit(detail,[.45,.65,1],true,1.11)
 }
+function closedView(fn){if(view!=='overview'&&view!=='shelf')showOverview();restoreStockParent();detail.visible=false;freezer.visible=true;stock.visible=false;floor.visible=true;model.resetDoors(motion.matches,()=>{syncFreezerNav();fn()});syncFreezerNav()}
+el('panelView').onclick=()=>closedView(()=>pose(new T.Vector3(-.16,1.28,.48),[0,0,1],Math.max(.94,.43/(Math.tan(20*Math.PI/180)*camera.aspect)),false));
+el('rearView').onclick=()=>closedView(()=>fit(freezer,[-.08,.13,-1],false));
+el('bottomView').onclick=()=>closedView(()=>{floor.visible=false;fit(freezer,[.5,-1,.6],false)});
+el('doorToggle').onclick=()=>{restoreStockParent();if(!freezer.visible)showOverview();floor.visible=true;model.toggleDoor(motion.matches,()=>{if(!model.doorState().opened)stock.visible=false;syncFreezerNav();fit(freezer,[.34,.19,1],false)});syncFreezerNav()};
+el('innerDoor').onchange=()=>{let n=Number(el('innerDoor').value);if(n===2){showShelf();return}stock.visible=false;model.selectInner(n,motion.matches,()=>{syncFreezerNav();fit(freezer,[-.1,.18,1],false)});syncFreezerNav()};
+el('slideFreezerRack').onclick=()=>{model.slideRack(motion.matches,()=>fit(freezer,[-.12,.18,1],false));syncFreezerNav()};
 el('overview').onclick=showOverview;el('shelf').onclick=showShelf;el('back').onclick=showShelf;el('rack').onclick=showRack;el('layout').onclick=showLayout;el('closer').onclick=()=>zoom(.84);el('farther').onclick=()=>zoom(1/.84);
 function zoom(f){const off=camera.position.clone().sub(controls.target);pose(controls.target.clone(),off.normalize().toArray(),Math.max(.025,Math.min(12,off.length()*f)),true)}
-let start=null;renderer.domElement.addEventListener('pointerdown',e=>start=[e.clientX,e.clientY]);renderer.domElement.addEventListener('pointerup',e=>{if(!start||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);ray.setFromCamera(pointer,camera);const hit=ray.intersectObjects(targets,false)[0];if(!hit)return;let id=hit.object.userData.lookup?hit.object.userData.lookup[hit.instanceId]:hit.object.userData.pick;if(hit.object.userData.kind==='box')openBox(id);else if(hit.object.userData.kind==='vial')slotSelect(id);else if(hit.object.userData.kind==='pax')selectPax(id)});
+let start=null;renderer.domElement.addEventListener('pointerdown',e=>start=[e.clientX,e.clientY]);renderer.domElement.addEventListener('pointerup',e=>{if(!start||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);ray.setFromCamera(pointer,camera);const hit=ray.intersectObjects(targets,false)[0];if(!hit)return;let id=hit.object.userData.lookup?hit.object.userData.lookup[hit.instanceId]:hit.object.userData.pick;if(hit.object.userData.kind==='box')openBox(id);else if(hit.object.userData.kind==='vial')slotSelect(id);else if(hit.object.userData.kind==='pax')selectPax(id);else if(hit.object.userData.kind==='rack')showRack()});
 (async()=>{try{let res=await fetch('./data/inventory.json');if(!res.ok)throw Error('inventory unavailable');data=await res.json();if(data.boxes.length!==17||data.boxes.reduce((a,b)=>a+Object.keys(b.slots).length,0)!==1139)throw Error('inventory map mismatch');
  model=await loadFreezer(render);freezer=model.group;scene.add(freezer);makeShelf();resize();showOverview();el('status').hidden=true;
  window.inventoryPreview={renderer,scene,camera,controls,model,freezer,stock,data,seatMetrics,get view(){return view},get activeBox(){return activeBox},showShelf,showLayout,openBox,showRack,slotSelect,selectPax,get rackMap(){return rackMap},get selection(){return selection}};

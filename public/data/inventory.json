@@ -1455,5 +1455,9 @@
     }
   ],
   "notes": "Recorded map, not reconciled current stock. Proposed shelf placement only; rack locations are not verified.",
-  "dataStatus": "User-confirmed synthetic dummy specimen identifiers"
+  "dataStatus": "User-confirmed synthetic dummy specimen identifiers",
+  "layoutOverrides": {
+    "paxgeneRackShelf": "2nd Shelf",
+    "basis": "Owner-confirmed prototype location; individual box and tube placement proposed."
+  }
 }
