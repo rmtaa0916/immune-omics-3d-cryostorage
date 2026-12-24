@@ -13,7 +13,7 @@ const floor=new T.Mesh(new T.PlaneGeometry(12,12),new T.MeshStandardMaterial({co
 const detail=new T.Group();scene.add(detail);let seatMetrics={},rackMap=[],rackHighlight=null,data,freezer,model,stock,view='overview',activeBox=null,selection=null,targets=[],navFrame=0,navEpoch=0,stockReady=false,stockTask=null,stockIdle=0,stockWaiters=[];
 const motion=matchMedia('(prefers-reduced-motion: reduce)'),rows='ABCDEFGHI',ray=new T.Raycaster(),pointer=new T.Vector2();
 let renderFrame=0,renderCount=0,renderRequests=0;
-function drawNow(){renderFrame=0;if(document.hidden)return;sortTransparentInstances();renderer.render(scene,camera);renderCount++}
+function drawNow(){renderFrame=0;if(document.hidden)return;updateCapView();sortTransparentInstances();renderer.render(scene,camera);renderCount++}
 function render(){renderRequests++;if(!renderFrame&&!document.hidden)renderFrame=requestAnimationFrame(drawNow)}
 document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAnimationFrame(renderFrame);renderFrame=0}else render()});
 window.addEventListener('pagehide',()=>{cancelAnimationFrame(renderFrame);cancelAnimationFrame(navFrame);controls.dispose();renderer.dispose();renderer.forceContextLoss()});
@@ -38,6 +38,35 @@ const rowFor=b=>b.phase==='Discovery'?(b.kind.startsWith('Normal')?0:2):(b.kind.
 const colFor=b=>Number(b.name.split('_').at(-1))-1;
 const sortV=new T.Vector3(),sortDir=new T.Vector3(),sortPos=new T.Vector3();
 let shelfMoving=false;
+const cameraBoxMin=new T.Vector3(-.5,1.65,1.0),cameraBoxMax=new T.Vector3(1.6,2.25,4.8),cameraLocal=new T.Vector3();
+function makeFrontVariant(o,g){
+ if(!o.isInstancedMesh||o.material.side!==T.FrontSide||o.castShadow)return null;
+ const a=o.instanceMatrix.array,lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity],basis=new T.Matrix4().fromArray(a).setPosition(0,0,0),linear=new T.Matrix3().setFromMatrix4(basis);if(basis.determinant()<.99999||basis.determinant()>1.00001)return null;const x=new T.Vector3().setFromMatrixColumn(basis,0),y=new T.Vector3().setFromMatrixColumn(basis,1),z=new T.Vector3().setFromMatrixColumn(basis,2);if([x,y,z].some(v=>Math.abs(v.lengthSq()-1)>1e-6)||Math.max(Math.abs(x.dot(y)),Math.abs(x.dot(z)),Math.abs(y.dot(z)))>1e-6)return null;
+ for(let i=0;i<o.count;i++){
+  const m=a.subarray(i*16,i*16+16);
+  if([0,1,2,4,5,6,8,9,10].some(k=>Math.abs(m[k]-a[k])>1e-6))return null;
+  for(let j=0;j<3;j++){lo[j]=Math.min(lo[j],m[12+j]);hi[j]=Math.max(hi[j],m[12+j])}
+ }
+ const min=[cameraBoxMin.x-hi[0],cameraBoxMin.y-hi[1],cameraBoxMin.z-hi[2]],max=[cameraBoxMax.x-lo[0],cameraBoxMax.y-lo[1],cameraBoxMax.z-lo[2]];
+ const n=new T.Vector3(),u=new T.Vector3(),v=new T.Vector3(),variant=g.clone();
+ pruneTriangles(variant,(a,b,c)=>{
+  n.subVectors(b,a).cross(u.subVectors(c,a));if(n.lengthSq()===0)return true;n.applyMatrix3(linear).normalize();a=a.clone().applyMatrix4(basis);
+  v.set(n.x>=0?max[0]:min[0],n.y>=0?max[1]:min[1],n.z>=0?max[2]:min[2]);
+  return n.dot(v.sub(a))<-.000001;
+ });
+ capPruning.viewBefore=(capPruning.viewBefore||0)+(g.index?.count||g.attributes.position.count)/3;
+ capPruning.viewAfter=(capPruning.viewAfter||0)+variant.index.count/3;
+ return variant
+}
+function updateCapView(){
+ if(!stock||!stockReady||!stock.userData.motionMeshes)return;
+ camera.updateMatrixWorld(true);
+ for(const m of stock.userData.motionMeshes){if(!m.compact)continue;
+  m.o.updateWorldMatrix(true,false);cameraLocal.setFromMatrixPosition(camera.matrixWorld);m.o.worldToLocal(cameraLocal);
+  const inside=cameraLocal.x>=cameraBoxMin.x&&cameraLocal.x<=cameraBoxMax.x&&cameraLocal.y>=cameraBoxMin.y&&cameraLocal.y<=cameraBoxMax.y&&cameraLocal.z>=cameraBoxMin.z&&cameraLocal.z<=cameraBoxMax.z;
+  m.o.geometry=shelfMoving?(inside&&m.frontCompact?m.frontCompact:m.compact):(inside&&m.frontExact?m.frontExact:m.exact);
+ }
+}
 function setShelfMoving(on){
  if(!stock||!stockReady)return;
  if(!stock.userData.motionMeshes){
@@ -45,20 +74,55 @@ function setShelfMoving(on){
   stock.traverse(o=>{if(!o.isMesh||!o.visible)return;
    const g=o.geometry,tri=(g.index?.count||g.attributes.position.count)/3*(o.count||1);
    if(o.name==='Ribbed external screw cap'&&g.parameters?.points&&o.isInstancedMesh){
-    const q=g.parameters,compact=new T.LatheGeometry(q.points,32,q.phiStart,q.phiLength);
-    list.push({o,exact:g,compact,visible:o.visible});
+    const q=g.parameters,compact=removeDegenerateCap(new T.LatheGeometry(q.points,32,q.phiStart,q.phiLength));
+    list.push({o,exact:g,compact,frontExact:makeFrontVariant(o,g),frontCompact:makeFrontVariant(o,compact),visible:o.visible});
    }else if(o.isInstancedMesh&&((!o.name&&o.count>10000&&tri>100000)||o.name==='81 curved lower vial-centering seats'||o.name==='deep 81 individual compartment walls')){
     list.push({o,visible:o.visible});
    }
   });stock.userData.motionMeshes=list
  }
- if(shelfMoving===on)return;shelfMoving=on;
- for(const m of stock.userData.motionMeshes){if(m.compact)m.o.geometry=on?m.compact:m.exact;else m.o.visible=on?false:m.visible}
- render()
+ if(shelfMoving===on){updateCapView();return}shelfMoving=on;
+ for(const m of stock.userData.motionMeshes){if(!m.compact)m.o.visible=on?false:m.visible}
+ updateCapView();render()
 }
 function sortTransparentInstances(){scene.updateMatrixWorld(true);camera.updateMatrixWorld(true);camera.getWorldDirection(sortDir);camera.getWorldPosition(sortPos);scene.traverse(o=>{const list=o.userData.sortedInstances;if(!list)return;for(let p=o;p;p=p.parent)if(!p.visible)return;for(const entry of list){sortV.setFromMatrixPosition(entry.matrix).applyMatrix4(o.matrixWorld).sub(sortPos);entry.depth=sortV.dot(sortDir)}list.sort((a,b)=>b.depth-a.depth);for(let i=0;i<list.length;i++){o.setMatrixAt(i,list[i].matrix);o.userData.lookup[i]=list[i].id}o.instanceMatrix.needsUpdate=true})}
 function compactRib(w,h,d,r){const half=[w/2,h/2,d/2],points=[];for(let i=0;i<3;i++)for(let a of [-1,1])for(let b of [-1,1])for(let c of [-1,1]){const signs=[a,b,c];const v=half.map((x,j)=>(x-(i===j?0:r))*signs[j]);points.push(new T.Vector3(...v))}return new ConvexGeometry(points)}
-function optimizeRepeatedCapRibs(root){root.traverse(o=>{if(!o.isInstancedMesh||o.count!==32||!o.material?.color)return;const g=o.geometry;if(g.type!=='RoundedBoxGeometry')return;g.computeBoundingBox();const size=g.boundingBox.getSize(new T.Vector3());if(size.y<.004||size.y>.007||size.x>.001)return;const next=compactRib(size.x,size.y,size.z,.000055);o.geometry=next;g.dispose()})}
+// Eliminate triangles that provably never contribute a pixel. Preserve all
+// surviving vertices, normals, UVs, material, external silhouette and full DPR.
+const capPruning={ribBefore:0,ribAfter:0,latheBefore:0,latheAfter:0};
+function pruneTriangles(g,reject){
+ const p=g.attributes.position,i=g.index,n=i?i.count:p.count,out=[];
+ const a=new T.Vector3(),b=new T.Vector3(),c=new T.Vector3(),u=new T.Vector3(),v=new T.Vector3();
+ for(let k=0;k<n;k+=3){const ia=i?i.getX(k):k,ib=i?i.getX(k+1):k+1,ic=i?i.getX(k+2):k+2;
+  a.fromBufferAttribute(p,ia);b.fromBufferAttribute(p,ib);c.fromBufferAttribute(p,ic);
+  if(u.subVectors(b,a).cross(v.subVectors(c,a)).lengthSq()<=1e-32||reject?.(a,b,c))continue;
+  out.push(ia,ib,ic)
+ }
+ g.setIndex(out);return [n/3,out.length/3]
+}
+function removeDegenerateCap(g){const [a,b]=pruneTriangles(g);capPruning.latheBefore+=a;capPruning.latheAfter+=b;return g}
+function optimizeRepeatedCapRibs(root){root.traverse(o=>{
+ if(!o.isMesh)return;
+ if(o.name==='Ribbed external screw cap'){removeDegenerateCap(o.geometry);return}
+ if(!o.isInstancedMesh||o.count!==32||!o.material?.color)return;
+ const g=o.geometry;if(g.type!=='RoundedBoxGeometry')return;g.computeBoundingBox();
+ const size=g.boundingBox.getSize(new T.Vector3());if(size.y<.004||size.y>.007||size.x>.001)return;
+ const next=compactRib(size.x,size.y,size.z,.000055);
+ // This known 32-way radial pattern sits on two cylindrical parts of the cap.
+ // Use the smallest inscribed radius of the 32-segment motion shell as the bound.
+ // All vertices in this convex cylinder implies the whole triangle is buried.
+ const mx=new T.Matrix4();o.getMatrixAt(0,mx);const center=new T.Vector3().setFromMatrixPosition(mx),r=Math.hypot(center.x,center.z);
+ const y0=center.y-size.y/2,y1=center.y+size.y/2;
+ let bound=0;
+ if(Math.abs(r-.00654)<1e-6&&y0>=.0325&&y1<=.0393)bound=.00655;
+ if(Math.abs(r-.00635)<1e-6&&y0>=.0405&&y1<=.04595)bound=.00635;
+ if(bound){const insideRadius=bound*Math.cos(Math.PI/32)-.000002;
+  const inside=v=>Math.hypot(v.x,v.z+r)<insideRadius;
+  const [a,b]=pruneTriangles(next,(a,b,c)=>inside(a)&&inside(b)&&inside(c));
+  capPruning.ribBefore+=a;capPruning.ribAfter+=b
+ }
+ o.geometry=next;g.dispose()
+})}
 function pickMeshes(root,placements,parent,kind){const b=bounds(root),size=b.getSize(new T.Vector3()),center=b.getCenter(new T.Vector3()),g=new T.BoxGeometry(size.x,size.y,size.z).translate(center.x,center.y,center.z),m=new T.MeshBasicMaterial();return placements.map(p=>{const o=new T.Mesh(g,m);o.name='Selection bounds';o.matrixAutoUpdate=false;o.matrix.copy(p.matrix);o.visible=false;o.userData.kind=kind;o.userData.pick=p.id;parent.add(o);return o})}
 function* repeatExactSteps(root,placements,parent,kind){root.updateMatrixWorld(true);let meshes=[];root.traverse(o=>{if(o.isMesh&&o.visible)meshes.push(o)});let hits=[];
  for(let m of meshes){for(let p=m;p;p=p.parent)if(!p.visible){m=null;break}if(!m)continue;
@@ -178,5 +242,5 @@ function zoom(f){const off=camera.position.clone().sub(controls.target);pose(con
 let start=null;renderer.domElement.addEventListener('pointerdown',e=>start=[e.clientX,e.clientY]);renderer.domElement.addEventListener('pointerup',e=>{if(!start||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);ray.setFromCamera(pointer,camera);scene.updateMatrixWorld(true);const hit=ray.intersectObjects(targets,false)[0];if(!hit)return;let id=hit.object.userData.lookup?hit.object.userData.lookup[hit.instanceId]:hit.object.userData.pick;if(hit.object.userData.kind==='box')openBox(id);else if(hit.object.userData.kind==='vial')slotSelect(id);else if(hit.object.userData.kind==='pax')selectPax(id);else if(hit.object.userData.kind==='rack')showRack()});
 (async()=>{try{let res=await fetch('./data/inventory.json');if(!res.ok)throw Error('inventory unavailable');data=await res.json();if(data.boxes.length!==17||data.boxes.reduce((a,b)=>a+Object.keys(b.slots).length,0)!==1139)throw Error('inventory map mismatch');
  model=await loadFreezer(render);freezer=model.group;scene.add(freezer);resize();showOverview();el('status').hidden=true;setTimeout(()=>{if(!document.hidden&&view==='overview')ensureStock()},350);
- window.inventoryPreview={renderer,scene,camera,controls,model,freezer,get stock(){return stock},get stockReady(){return stockReady},get shelfMoving(){return shelfMoving},get prewarm(){return shelfWarm},data,get seatMetrics(){return seatMetrics},get performance(){return {renderCount,renderRequests}},get view(){return view},get activeBox(){return activeBox},showShelf,showLayout,openBox,showRack,slotSelect,selectPax,get rackMap(){return rackMap},get selection(){return selection}};
+ window.inventoryPreview={renderer,scene,camera,controls,model,freezer,get stock(){return stock},get stockReady(){return stockReady},get shelfMoving(){return shelfMoving},get prewarm(){return shelfWarm},data,get seatMetrics(){return seatMetrics},get performance(){return {renderCount,renderRequests,capPruning:{...capPruning,frontActive:stock?.userData.motionMeshes?.some(m=>m.frontExact&&m.o.geometry===m.frontExact||m.frontCompact&&m.o.geometry===m.frontCompact)}}},get view(){return view},get activeBox(){return activeBox},showShelf,showLayout,openBox,showRack,slotSelect,selectPax,get rackMap(){return rackMap},get selection(){return selection}};
 }catch(e){el('status').textContent='Unable to load freezer: '+e.message;console.error(e)}})();
